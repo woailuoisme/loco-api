@@ -1,4 +1,4 @@
-use loco_api::common::media::{
+use locos::common::media::{
     AliyunOssDriver, CloudflareDriver, DirectDriver, ImageDriver, ImageOptions, ImagePreset, ImgproxyDriver, Media,
     MediaConfig, MediaDriverKind, ResizeFit,
 };

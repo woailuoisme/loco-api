@@ -37,18 +37,20 @@ ENV LOCO_ENV=production \
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates tzdata tini curl \
+    && apt-get install -y --no-install-recommends ca-certificates tzdata curl \
     && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone \
     && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 10001 app \
+    && useradd -u 10001 -g 10001 -M -s /usr/sbin/nologin app \
     && mkdir -p /app/storages/logs /app/storages/uploads /app/storages/tmp \
-    && chown -R nobody:nogroup /app/storages \
+    && chown -R 10001:10001 /app/storages \
     && ln -s /bin/locos /app/locos
 
-COPY --chown=nobody:nogroup config/ /app/config/
-COPY --from=builder --chown=nobody:nogroup /app/target/release/locos /bin/locos
+COPY --chown=10001:10001 config/ /app/config/
+COPY --from=builder --chown=10001:10001 /app/target/release/locos /bin/locos
 
-USER nobody:nogroup
+USER 10001:10001
 EXPOSE 5150
 
-ENTRYPOINT ["tini", "--", "/app/locos"]
+ENTRYPOINT ["/app/locos"]
 CMD ["start", "--no-banner"]

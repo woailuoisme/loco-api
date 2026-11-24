@@ -1,5 +1,5 @@
-use loco_api::{app::App, common::diagnostics::DiagnosticsHub};
 use loco_rs::testing::prelude::*;
+use locos::{app::App, common::diagnostics::DiagnosticsHub};
 
 #[tokio::test]
 #[serial_test::serial]

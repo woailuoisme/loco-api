@@ -6,12 +6,12 @@
 //! 仅在显式提供可用 Meilisearch 实例（设置 `MEILISEARCH_HOST` / YAML 配置）时运行：
 //! `cargo nextest run --test integration -- --ignored`
 
-use loco_api::{
+use loco_rs::bgworker::BackgroundWorker;
+use loco_rs::testing::prelude::*;
+use locos::{
     app::App,
     workers::scout::{ScoutAction, ScoutJobArgs, ScoutWorker},
 };
-use loco_rs::bgworker::BackgroundWorker;
-use loco_rs::testing::prelude::*;
 use serde_json::json;
 use serial_test::serial;
 

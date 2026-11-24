@@ -1,11 +1,11 @@
 //! # Notification 模块集成测试
 
-use loco_api::app::App;
-use loco_api::common::notifications::{
+use loco_rs::testing::prelude::*;
+use locos::app::App;
+use locos::common::notifications::{
     AnonymousNotifiable, Channel, MailMessage, Notifiable, Notification, NotificationManager, TelegramInlineButton,
     TelegramMessage, TelegramParseMode,
 };
-use loco_rs::testing::prelude::*;
 
 /// 自定义业务通知样例 (WelcomeNotification)
 struct WelcomeNotification {
@@ -89,7 +89,7 @@ fn test_anonymous_notifiable_routing() {
 
 #[test]
 fn test_realtime_message_envelope() {
-    use loco_api::common::realtime::RealtimeMessage;
+    use locos::common::realtime::RealtimeMessage;
 
     let msg = RealtimeMessage::new("personal:123", "user.alert", serde_json::json!({ "title": "hello" }));
     assert_eq!(msg.channel, "personal:123");
@@ -111,8 +111,8 @@ impl Notification for RealtimeTestNotification {
         vec![Channel::Realtime]
     }
 
-    fn to_realtime(&self) -> Option<loco_api::common::realtime::RealtimeMessage> {
-        Some(loco_api::common::realtime::RealtimeMessage::new(
+    fn to_realtime(&self) -> Option<locos::common::realtime::RealtimeMessage> {
+        Some(locos::common::realtime::RealtimeMessage::new(
             "",
             "test.event",
             serde_json::json!({ "msg": self.message }),
@@ -123,7 +123,7 @@ impl Notification for RealtimeTestNotification {
 #[tokio::test]
 #[serial_test::serial]
 async fn test_notification_hub_realtime_channel_dispatch() {
-    use loco_api::common::notifications::NotificationHub;
+    use locos::common::notifications::NotificationHub;
 
     request::<App, _, _>(|_request, ctx| async move {
         let target = AnonymousNotifiable::new().route_realtime("personal:target_user");
@@ -179,7 +179,7 @@ async fn test_notification_manager_send() {
 #[tokio::test]
 #[serial_test::serial]
 async fn test_notification_hub_send() {
-    use loco_api::common::notifications::NotificationHub;
+    use locos::common::notifications::NotificationHub;
 
     request::<App, _, _>(|_request, ctx| async move {
         let target = AnonymousNotifiable::new()
@@ -204,7 +204,7 @@ async fn test_notification_hub_send() {
 #[serial_test::serial]
 async fn test_telegram_config_from_ctx_empty_in_test() {
     let boot = boot_test::<App>().await.unwrap();
-    let cfg = loco_api::common::notifications::TelegramConfig::from_ctx(&boot.app_context);
+    let cfg = locos::common::notifications::TelegramConfig::from_ctx(&boot.app_context);
     // 测试环境默认 bot_token 为空，应返回 None
     assert!(cfg.is_none());
 }

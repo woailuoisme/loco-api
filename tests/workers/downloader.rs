@@ -1,11 +1,11 @@
 //! DownloadWorker 单元测试：验证后台离线下载任务的 perform 行为。
 
-use loco_api::{
+use loco_rs::bgworker::BackgroundWorker;
+use loco_rs::testing::prelude::*;
+use locos::{
     app::App,
     workers::downloader::{DownloadWorker, DownloadWorkerArgs},
 };
-use loco_rs::bgworker::BackgroundWorker;
-use loco_rs::testing::prelude::*;
 use serial_test::serial;
 
 /// 无取消信号时，DownloadWorker::perform 应成功返回 Ok(())

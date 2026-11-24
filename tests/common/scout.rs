@@ -1,8 +1,8 @@
 //! # Scout 搜索引擎模块单元与集成测试
 
-use loco_api::app::App;
-use loco_api::common::scout::{MeilisearchConfig, ScoutBuilder, SearchResult, Searchable};
 use loco_rs::testing::prelude::*;
+use locos::app::App;
+use locos::common::scout::{MeilisearchConfig, ScoutBuilder, SearchResult, Searchable};
 use serde_json::json;
 
 /// 模拟模型对象 (Article)

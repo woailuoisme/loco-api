@@ -3,13 +3,13 @@
 //! 测试使用 test.yaml 中的 stub mailer（内存投递），通过 `ctx.mailer.deliveries()`
 //! 断言邮件投递计数，避免依赖真实 SMTP 服务。
 
-use loco_api::{
+use loco_rs::bgworker::BackgroundWorker;
+use loco_rs::testing::prelude::*;
+use locos::{
     app::App,
     common::notifications::{Channel, MailMessage},
     workers::notification::{NotificationJobArgs, NotificationWorker},
 };
-use loco_rs::bgworker::BackgroundWorker;
-use loco_rs::testing::prelude::*;
 use serial_test::serial;
 
 /// Email 渠道应通过 stub mailer 成功投递一封邮件

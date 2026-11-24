@@ -1,5 +1,5 @@
 use axum::http::{HeaderMap, HeaderValue};
-use loco_api::common::telemetry::{HeaderExtractor, HeaderInjector, OtelConfig};
+use locos::common::telemetry::{HeaderExtractor, HeaderInjector, OtelConfig};
 use opentelemetry::{
     propagation::{Extractor, Injector, TextMapPropagator},
     trace::{TraceContextExt, TraceId},
@@ -84,7 +84,7 @@ fn test_w3c_trace_context_propagation() {
 #[test]
 fn test_http_metrics_recording() {
     let meter = opentelemetry::global::meter("test-metrics");
-    let metrics = loco_api::common::telemetry::HttpMetrics::new(&meter);
+    let metrics = locos::common::telemetry::HttpMetrics::new(&meter);
 
     let attrs = [
         opentelemetry::KeyValue::new("http.method", "GET"),

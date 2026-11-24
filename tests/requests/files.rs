@@ -1,5 +1,5 @@
-use loco_api::app::App;
 use loco_rs::testing::prelude::*;
+use locos::app::App;
 
 #[tokio::test]
 #[serial_test::serial]
@@ -43,7 +43,7 @@ async fn can_upload_image_and_receive_variants() {
             .await;
 
         assert_eq!(res.status_code(), axum::http::StatusCode::OK);
-        let list: Vec<loco_api::dtos::files::FileUploadResource> = serde_json::from_str(&res.text()).unwrap();
+        let list: Vec<locos::dtos::files::FileUploadResource> = serde_json::from_str(&res.text()).unwrap();
         assert_eq!(list.len(), 1);
 
         let item = &list[0];

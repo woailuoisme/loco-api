@@ -1,5 +1,5 @@
-use loco_api::app::App;
 use loco_rs::testing::prelude::*;
+use locos::app::App;
 
 #[tokio::test]
 #[serial_test::serial]

@@ -1,11 +1,11 @@
 //! # Centrifugo 实时推送控制器集成测试 (Realtime Requests Tests)
 
 use axum::http::StatusCode;
-use loco_api::{
+use loco_rs::testing::prelude::*;
+use locos::{
     app::App,
     dtos::realtime::{ChannelSubscriptionRequest, ChannelSubscriptionResource, RealtimeTokenResource},
 };
-use loco_rs::testing::prelude::*;
 
 #[tokio::test]
 #[serial_test::serial]
@@ -167,7 +167,7 @@ async fn organization_channel_subscription_permission() {
             .await;
 
         assert_eq!(create_org_resp.status_code(), StatusCode::OK);
-        let org: loco_api::dtos::auth::OrganizationResource = serde_json::from_str(&create_org_resp.text()).unwrap();
+        let org: locos::dtos::auth::OrganizationResource = serde_json::from_str(&create_org_resp.text()).unwrap();
         let org_channel = format!("private:org_{}", org.id);
 
         // 3. 组织成员 (Owner) 订阅该组织原生 private:org_ 频道 -> 200 OK

@@ -1,6 +1,6 @@
 use axum::http::StatusCode;
-use loco_api::{app::App, dtos::auth::*, models::verification};
 use loco_rs::testing::prelude::*;
+use locos::{app::App, dtos::auth::*, models::verification};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serial_test::serial;
 use uuid::Uuid;

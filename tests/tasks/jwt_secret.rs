@@ -1,5 +1,5 @@
-use loco_api::app::App;
 use loco_rs::{task, testing::prelude::*};
+use locos::app::App;
 
 use loco_rs::boot::run_task;
 use serial_test::serial;

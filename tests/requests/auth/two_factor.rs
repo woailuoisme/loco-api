@@ -1,10 +1,10 @@
 use axum::http::StatusCode;
-use loco_api::{
+use loco_rs::testing::prelude::*;
+use locos::{
     app::App,
     dtos::auth::*,
     models::{two_factor, user},
 };
-use loco_rs::testing::prelude::*;
 use serial_test::serial;
 use totp_rs::{Algorithm, Builder as TotpBuilder, Secret};
 use uuid::Uuid;

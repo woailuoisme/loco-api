@@ -1,5 +1,5 @@
-use loco_api::{app::App, models::user};
 use loco_rs::{task, testing::prelude::*};
+use locos::{app::App, models::user};
 use uuid::Uuid;
 
 use loco_rs::boot::run_task;

@@ -1,6 +1,6 @@
 use axum::http::{HeaderName, HeaderValue};
-use loco_api::{dtos::auth::AuthSessionResource, models::user};
 use loco_rs::{TestServer, app::AppContext};
+use locos::{dtos::auth::AuthSessionResource, models::user};
 
 #[allow(dead_code)]
 const USER_EMAIL: &str = "test@loco.com";
@@ -45,7 +45,7 @@ pub(crate) async fn init_admin_login(request: &TestServer, ctx: &AppContext) -> 
     use sea_orm::{ActiveModelTrait, IntoActiveModel};
     let logged = init_user_login_with_email(request, ctx, "admin@loco.com").await;
     let mut active = logged.user.into_active_model();
-    active.role = sea_orm::ActiveValue::Set(loco_api::common::consts::auth::ROLE_ADMIN.to_string());
+    active.role = sea_orm::ActiveValue::Set(locos::common::consts::auth::ROLE_ADMIN.to_string());
     let admin_user = active.update(&ctx.db).await.unwrap();
     LoggedInUser {
         user: admin_user,

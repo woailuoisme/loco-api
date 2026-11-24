@@ -8,6 +8,9 @@ publish = false
 name = "migration"
 path = "src/lib.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 loco-rs = { workspace = true }
 sea-orm-migration = { version = "2.0", default-features = false, features = [

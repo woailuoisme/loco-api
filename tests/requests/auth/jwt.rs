@@ -1,6 +1,6 @@
 use axum::http::StatusCode;
-use loco_api::{app::App, dtos::auth::*};
 use loco_rs::testing::prelude::*;
+use locos::{app::App, dtos::auth::*};
 use serial_test::serial;
 use uuid::Uuid;
 

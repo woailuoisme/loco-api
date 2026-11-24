@@ -3,13 +3,24 @@
 [workspace.dependencies]
 loco-rs = { version = "1.3", default-features = false }
 
+# 2024 edition 已默认 warn，这里显式 deny，防止被后续覆盖
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+# priority = -1 让后续单项覆盖（allow/deny）优先于 all
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 [package]
-name = "loco-api"
-version = "0.2.0"
+name = "locos"
+version = "0.2.3"
 edition = "2024"
 publish = false
 default-run = "locos"
+
+[lints]
+workspace = true
 
 [[bin]]
 name = "locos"
@@ -32,10 +43,6 @@ loco-rs = { workspace = true, features = [
   "generators",
   "mailer",
 ] }
-opendal = { version = "0.58", default-features = false, features = [
-  "auto-register-services",
-  "http-transport-reqwest",
-] }
 tokio = { version = "1.54", default-features = false, features = [
   "rt-multi-thread",
   "macros",
@@ -52,7 +59,7 @@ governor = { version = "0.10", features = ["jitter", "quanta"] }
 tower_governor = { version = "0.8", features = ["tracing"] }
 totp-rs = { version = "6.0", features = ["otpauth", "gen_secret"] }
 url = { version = "2" }
-jsonwebtoken = { version = "10", features = ["use_pem"] }
+jsonwebtoken = { version = "12", features = ["rust_crypto", "use_pem"] }
 
 # 2. 数据库与迁移
 migration = { path = "migration" }
@@ -83,7 +90,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 validator = { version = "0.20", features = ["derive"] }
 thiserror = { version = "2" }
-color-eyre = { version = "0.6", features = ["tracing-error", "issue-url"] }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1.29", features = ["v4", "v7", "serde"] }
 secrecy = { version = "0.10.3", features = ["serde"] }
@@ -118,17 +124,16 @@ opentelemetry-otlp = { version = "0.33", default-features = false, features = [
 tracing-opentelemetry = { version = "0.34", default-features = false, features = ["metrics"] }
 opentelemetry-appender-tracing = { version = "0.33", default-features = false, features = ["experimental_metadata_attributes"] }
 opentelemetry-semantic-conventions = { version = "0.33" }
-regex = { version = "1.13" }
 
 # 7. 表格、图像与二维码 (src/common)
 calamine = { version = "0.38", features = ["chrono"] }
-rust_xlsxwriter = { version = "0.102", features = [
+rust_xlsxwriter = { version = "0.104", features = [
   "constant_memory",
   "chrono",
   "serde",
 ] }
 image = { version = "0.25", features = ["serde", "color_quant"] }
-qrcode = { version = "0.14" }
+qrcode = { version = "0.15" }
 
 # 8. API 文档与前端契约
 utoipa = { version = "6", features = [
@@ -148,28 +153,25 @@ cent = { version = "0.2.1", features = ["client", "token"] }
 loco-rs = { workspace = true, features = ["testing-core"] }
 axum-test = "17"
 serial_test = { version = "4" }
-insta = { version = "1.49", features = ["filters"] }
 ctor = "1.0.14"
-rstest = { version = "0.28" }
+rstest = { version = "0.29" }
 tower = { version = "0.5", features = ["util"] }
 
 
 [profile.release]
-opt-level = 3
-lto = "fat"
-codegen-units = 1
-panic = "abort"
-strip = "debuginfo"
+opt-level = 3          # 最高优化等级
+lto = "fat"            # 全量跨 crate 内联，运行更快、编译更慢
+codegen-units = 1      # 单代码生成单元，优化最充分
+panic = "abort"        # panic 直接终止，省去栈展开；不可 catch_unwind
+strip = "debuginfo"    # 剥离调试符号，缩小体积
 
-# Feature builds (`cargo xtask app-dev`): optimized like a release, but split
-# across every core and incremental, so a build takes seconds instead of a
-# minute and a half. The binary is bigger and a little slower; what ships, and
-# what speed checks measure, keeps [profile.release].
+# 特性构建（`cargo xtask app-dev`）：按 release 优化，但多核并行 + 增量编译，
+# 构建从一分半降到几秒。产物更大、略慢；发布产物与性能测试仍用 [profile.release]。
 [profile.fast]
-inherits = "release"
-lto = "off"
-codegen-units = 16
-incremental = true
+inherits = "release"   # 在 release 基础上派生
+lto = "off"            # 关闭 LTO，避免链接期全量重算
+codegen-units = 16     # 拆成多单元，并行编译
+incremental = true     # 开启增量编译，只重编改动部分
 
 [profile.dev]
 panic = "abort"

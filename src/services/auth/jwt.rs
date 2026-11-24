@@ -47,12 +47,11 @@ impl SessionService {
         };
 
         let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256);
-        let token = jsonwebtoken::encode(
-            &header,
-            &claims,
-            &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
-        )
-        .map_err(|e| {
+        let key = jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).map_err(|e| {
+            tracing::error!(error = %e, "JWT secret is empty");
+            AppError::internal("Internal token signing error")
+        })?;
+        let token = jsonwebtoken::encode(&header, &claims, &key).map_err(|e| {
             tracing::error!(error = %e, "JWT encoding failed");
             AppError::internal("Internal token signing error")
         })?;

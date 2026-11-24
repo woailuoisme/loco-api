@@ -1,5 +1,5 @@
-use loco_api::{app::App, setup::storage};
 use loco_rs::testing::prelude::*;
+use locos::{app::App, setup::storage};
 use serial_test::serial;
 use std::path::Path;
 

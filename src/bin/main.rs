@@ -1,5 +1,5 @@
-use loco_api::app::App;
 use loco_rs::cli;
+use locos::app::App;
 use migration::Migrator;
 
 /// 启动 CLI：先加载项目根目录的 `.env`，再交给 Loco 处理。

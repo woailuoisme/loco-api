@@ -1,8 +1,8 @@
-use loco_api::{
+use loco_rs::testing::prelude::*;
+use locos::{
     app::App,
     models::{account::Account, session::Session, user::User},
 };
-use loco_rs::testing::prelude::*;
 use serial_test::serial;
 use uuid::Uuid;
 

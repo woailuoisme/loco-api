@@ -1,6 +1,6 @@
 use axum::http::StatusCode;
-use loco_api::app::App;
 use loco_rs::testing::prelude::*;
+use locos::app::App;
 use serial_test::serial;
 
 #[tokio::test]

@@ -171,8 +171,7 @@ codegen-units = 16     # 拆成多单元，并行编译
 incremental = true     # 开启增量编译，只重编改动部分
 
 [profile.dev]
-panic = "abort"
-# 不生成调试信息：panic 栈无行号，体积换取磁盘
-debug = false
+# 仅保留行号表：兼顾 panic 栈行号与较小的 target/debug 体积
+debug = "line-tables-only"
 # 关闭增量编译：`target/debug/incremental` 不再增长
 incremental = false

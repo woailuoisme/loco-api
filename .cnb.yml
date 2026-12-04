@@ -9,14 +9,14 @@
       script: |
         set -euo pipefail
         REGISTRY="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
-        VERSION="${CNB_BRANCH##*/}"
+        TAG="${IMAGE_TAG:-${CNB_BRANCH##*/}}"
 
         docker buildx build \
           --platform "linux/${TARGET_ARCH}" \
           --cache-from "type=registry,ref=${REGISTRY}:cache-${TARGET_ARCH}" \
           --cache-to "type=registry,ref=${REGISTRY}:cache-${TARGET_ARCH},mode=max,image-manifest=true,oci-mediatypes=true" \
           -f Dockerfile \
-          -t "${REGISTRY}:${VERSION}-${TARGET_ARCH}" \
+          -t "${REGISTRY}:${TAG}-${TARGET_ARCH}" \
           --push .
     - name: Notify arch build ready
       type: cnb:resolve
@@ -95,3 +95,44 @@ v*:
                 title: "Release ${CNB_BRANCH}"
                 descriptionFromFile: RELEASE_NOTES.md
                 latest: true
+
+# Web 手动触发构建：双架构构建并合并推送唯一 edge 标签
+$:
+  web_trigger:
+    build_amd64:
+      <<: *docker-build-base
+      runner:
+        tags: cnb:arch:amd64
+      env:
+        TARGET_ARCH: amd64
+        IMAGE_TAG: edge
+
+    build_arm64:
+      <<: *docker-build-base
+      runner:
+        tags: cnb:arch:arm64:v8
+      env:
+        TARGET_ARCH: arm64
+        IMAGE_TAG: edge
+
+    merge_edge:
+      services:
+        - docker
+      stages:
+        - name: Wait for amd64 build
+          type: cnb:await
+          options:
+            key: docker-build-amd64
+        - name: Wait for arm64 build
+          type: cnb:await
+          options:
+            key: docker-build-arm64
+        - name: Merge edge multi-arch manifest
+          script: |
+            set -euo pipefail
+            REGISTRY="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
+
+            docker buildx imagetools create \
+              -t "${REGISTRY}:edge" \
+              "${REGISTRY}:edge-amd64" \
+              "${REGISTRY}:edge-arm64"

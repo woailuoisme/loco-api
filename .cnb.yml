@@ -2,22 +2,35 @@
 # 运行时 target/release/locos（入口 start，端口 5150）
 
 .docker-build-base: &docker-build-base
+  docker:
+    image: rust:1.100-trixie
+    volumes:
+      - /usr/local/cargo/registry
+      - /usr/local/cargo/git
+      - target
   services:
     - docker
   stages:
-    - name: Build and push arch image
+    - name: Build release binary
       script: |
         set -euo pipefail
+        export CARGO_TARGET_DIR="target/${TARGET_ARCH}"
+        cargo build --release --locked --bin locos
+
+        rm -rf .docker-ctx
+        mkdir -p .docker-ctx
+        cp -a config .docker-ctx/config
+        cp "${CARGO_TARGET_DIR}/release/locos" .docker-ctx/locos
+    - name: Package and push runtime image
+      image: docker:27-cli
+      script: |
+        set -eu
         REGISTRY="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
         TAG="${IMAGE_TAG:-${CNB_BRANCH##*/}}"
 
-        docker buildx build \
-          --platform "linux/${TARGET_ARCH}" \
-          --cache-from "type=registry,ref=${REGISTRY}:cache-${TARGET_ARCH}" \
-          --cache-to "type=registry,ref=${REGISTRY}:cache-${TARGET_ARCH},mode=max,image-manifest=true,oci-mediatypes=true" \
-          -f Dockerfile \
-          -t "${REGISTRY}:${TAG}-${TARGET_ARCH}" \
-          --push .
+        docker build -f .cnb/Dockerfile.runtime -t "${REGISTRY}:${TAG}-${TARGET_ARCH}" .docker-ctx
+        docker push "${REGISTRY}:${TAG}-${TARGET_ARCH}"
+        rm -rf .docker-ctx
     - name: Notify arch build ready
       type: cnb:resolve
       options:
@@ -54,8 +67,9 @@ v*:
             key: docker-build-arm64
 
         - name: Merge multi-arch manifest
+          image: docker:27-cli
           script: |
-            set -euo pipefail
+            set -eu
             REGISTRY="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
             VERSION="${CNB_BRANCH##*/}"
 
@@ -69,7 +83,7 @@ v*:
         - name: Helm chart package & push
           image: alpine/helm:4
           script: |
-            set -euo pipefail
+            set -eu
             VERSION="${CNB_BRANCH##*/}"
             CHART_VERSION="${VERSION#v}"
             HELM_REGISTRY="${CNB_HELM_REGISTRY:-helm.cnb.cool}"
@@ -128,8 +142,9 @@ $:
           options:
             key: docker-build-arm64
         - name: Merge edge multi-arch manifest
+          image: docker:27-cli
           script: |
-            set -euo pipefail
+            set -eu
             REGISTRY="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
 
             docker buildx imagetools create \

@@ -159,11 +159,8 @@ tower = { version = "0.5", features = ["util"] }
 
 
 [profile.release]
-opt-level = 3          # 最高优化等级
-lto = "fat"            # 全量跨 crate 内联，运行更快、编译更慢
-codegen-units = 1      # 单代码生成单元，优化最充分
-panic = "abort"        # panic 直接终止，省去栈展开；不可 catch_unwind
-strip = "debuginfo"    # 剥离调试符号，缩小体积
+lto = "thin"           # 轻量跨 crate 内联，兼顾运行性能与 CI 构建速度
+strip = "debuginfo"    # 剥离调试符号，缩小体积同时保留基本符号名
 
 # 特性构建（`cargo xtask app-dev`）：按 release 优化，但多核并行 + 增量编译，
 # 构建从一分半降到几秒。产物更大、略慢；发布产物与性能测试仍用 [profile.release]。

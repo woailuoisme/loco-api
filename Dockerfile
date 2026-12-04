@@ -2,13 +2,9 @@ ARG RUST_VERSION=1.100
 ARG CARGO_CHEF_VERSION=0.1.78
 
 # ── Chef 阶段 ─────────────────────────────────────────────────────────────────
-FROM rust:${RUST_VERSION} AS chef
-ARG CARGO_CHEF_VERSION
+FROM lukemathwalker/cargo-chef:${CARGO_CHEF_VERSION}-rust-${RUST_VERSION} AS chef
 WORKDIR /app
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-
-RUN curl --proto '=https' --tlsv1.2 -LsSf \
-    "https://github.com/LukeMathWalker/cargo-chef/releases/download/v${CARGO_CHEF_VERSION}/cargo-chef-installer.sh" | sh
 
 # ── Planner 阶段 ──────────────────────────────────────────────────────────────
 FROM chef AS planner
@@ -20,10 +16,12 @@ FROM chef AS builder
 COPY --from=planner /app/recipe.json recipe.json
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
     cargo chef cook --release --locked --bin locos --recipe-path recipe.json
 
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
     cargo build --release --locked --bin locos
 
 # ── Runtime 阶段 ──────────────────────────────────────────────────────────────

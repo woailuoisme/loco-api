@@ -14,7 +14,7 @@ logger:
   # json 格式便于 Loki, Datadog, ELK 等日志收集系统结构化索引
   format: json
   file_appender:
-    enable: true
+    enable: false
     non_blocking: true
     level: info
     format: json

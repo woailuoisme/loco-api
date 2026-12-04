@@ -1,9 +1,5 @@
 x-app: &app
-  build:
-    context: .
-    dockerfile: Dockerfile
-  image: loco:local
-  pull_policy: build
+  image: docker.cnb.cool/ailuoga/loco-api:latest
   restart: unless-stopped
   env_file:
     - path: .env.production

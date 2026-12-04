@@ -1,0 +1,21 @@
+# 发布配置：本仓库为 Rust/Loco 服务端，产出 linux amd64 / arm64 可执行文件 `locos`
+version: 2
+
+builds:
+  - id: locos
+    builder: rust
+    binary: locos
+    flags: [--locked]
+    targets:
+      - x86_64-unknown-linux-gnu
+      - aarch64-unknown-linux-gnu
+
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - config/**/*
+
+checksum:
+  name_template: checksums.txt

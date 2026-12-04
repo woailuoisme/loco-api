@@ -28,6 +28,7 @@
         REGISTRY="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
         TAG="${IMAGE_TAG:-${CNB_BRANCH##*/}}"
 
+        echo "${CNB_TOKEN}" | docker login "${CNB_DOCKER_REGISTRY}" -u "${CNB_TOKEN_USER_NAME:-cnb}" --password-stdin
         docker build -f .cnb/Dockerfile.runtime -t "${REGISTRY}:${TAG}-${TARGET_ARCH}" .docker-ctx
         docker push "${REGISTRY}:${TAG}-${TARGET_ARCH}"
         rm -rf .docker-ctx
@@ -73,6 +74,7 @@ v*:
             REGISTRY="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
             VERSION="${CNB_BRANCH##*/}"
 
+            echo "${CNB_TOKEN}" | docker login "${CNB_DOCKER_REGISTRY}" -u "${CNB_TOKEN_USER_NAME:-cnb}" --password-stdin
             docker buildx imagetools create \
               -t "${REGISTRY}:latest" \
               -t "${REGISTRY}:${VERSION}" \
@@ -147,6 +149,7 @@ $:
             set -eu
             REGISTRY="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
 
+            echo "${CNB_TOKEN}" | docker login "${CNB_DOCKER_REGISTRY}" -u "${CNB_TOKEN_USER_NAME:-cnb}" --password-stdin
             docker buildx imagetools create \
               -t "${REGISTRY}:edge" \
               "${REGISTRY}:edge-amd64" \

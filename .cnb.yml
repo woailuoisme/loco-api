@@ -28,16 +28,27 @@
       script: |
         set -eu
         REGISTRY="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
-        TAG="${CNB_BRANCH##*/}"
 
         echo "${CNB_TOKEN}" | docker login "${CNB_DOCKER_REGISTRY}" -u "${CNB_TOKEN_USER_NAME:-cnb}" --password-stdin
-        docker build --platform "linux/${TARGET_ARCH}" -f .cnb/Dockerfile.runtime -t "${REGISTRY}:${TAG}-${TARGET_ARCH}" .docker-ctx
-        docker push "${REGISTRY}:${TAG}-${TARGET_ARCH}"
+        docker buildx create --name multi --use >/dev/null 2>&1 || docker buildx use multi
+        docker buildx build \
+          --platform "linux/${TARGET_ARCH}" \
+          -f .cnb/Dockerfile.runtime \
+          --output "type=image,name=${REGISTRY},push-by-digest=true,name-canonical=true,push=true" \
+          --metadata-file /tmp/meta.json \
+          .docker-ctx
         rm -rf .docker-ctx
+
+        DIGEST=$(grep -o '"containerimage.digest":"sha256:[^"]*"' /tmp/meta.json | head -n1 | cut -d'"' -f4)
+        echo "##[set-output DIGEST=${DIGEST}]"
+      exports:
+        DIGEST: IMAGE_DIGEST
     - name: Notify arch build ready
       type: cnb:resolve
       options:
         key: "docker-build-${TARGET_ARCH}"
+        data:
+          digest: $IMAGE_DIGEST
 
 # 发版顺序对齐 .github/workflows/release.yaml
 v*:
@@ -66,10 +77,14 @@ v*:
           type: cnb:await
           options:
             key: docker-build-amd64
+          exports:
+            digest: AMD64_DIGEST
         - name: Wait for arm64 build
           type: cnb:await
           options:
             key: docker-build-arm64
+          exports:
+            digest: ARM64_DIGEST
 
         - name: Merge multi-arch manifest
           image: docker:27-cli
@@ -82,8 +97,8 @@ v*:
             docker buildx imagetools create \
               -t "${REGISTRY}:latest" \
               -t "${REGISTRY}:${VERSION}" \
-              "${REGISTRY}:${VERSION}-amd64" \
-              "${REGISTRY}:${VERSION}-arm64"
+              "${REGISTRY}@${AMD64_DIGEST}" \
+              "${REGISTRY}@${ARM64_DIGEST}"
 
         # stages 下是 Job：镜像写 image:，写 docker: + 内层 stages 会被静默忽略
         - name: Helm chart package & push

@@ -8,7 +8,10 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 # ── Planner 阶段 ──────────────────────────────────────────────────────────────
 FROM chef AS planner
-COPY . .
+COPY Cargo.toml Cargo.lock ./
+COPY .cargo/ .cargo/
+COPY migration/ migration/
+COPY src/ src/
 RUN cargo chef prepare --recipe-path recipe.json
 
 # ── Builder 阶段 ──────────────────────────────────────────────────────────────
@@ -19,7 +22,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     cargo chef cook --release --locked --bin locos --recipe-path recipe.json
 
-COPY . .
+COPY Cargo.toml Cargo.lock ./
+COPY .cargo/ .cargo/
+COPY migration/ migration/
+COPY locales/ locales/
+COPY src/ src/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     cargo build --release --locked --bin locos \

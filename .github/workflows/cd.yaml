@@ -129,13 +129,21 @@ jobs:
 
       - name: Create manifest list and push
         working-directory: /tmp/digests
+        env:
+          META_TAGS: ${{ steps.meta.outputs.tags }}
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
         run: |
           set -euo pipefail
-          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
-          IMAGE="${IMAGE,,}"
-          TAGS=$(printf -- '-t %s ' ${{ steps.meta.outputs.tags }})
-          DIGESTS=$(printf "${IMAGE}@sha256:%s " *)
-          docker buildx imagetools create ${TAGS} ${DIGESTS}
+          IMAGE="${IMAGE_REF,,}"
+          TAGS=()
+          while IFS= read -r tag; do
+            [[ -n "$tag" ]] && TAGS+=("-t" "$tag")
+          done <<< "$META_TAGS"
+          DIGEST_ARGS=()
+          for d in *; do
+            DIGEST_ARGS+=("${IMAGE}@sha256:${d}")
+          done
+          docker buildx imagetools create "${TAGS[@]}" "${DIGEST_ARGS[@]}"
 
   helm-release:
     name: Push Helm Chart (OCI)

@@ -1,5 +1,5 @@
-# 供 CNB 流水线使用的轻量运行时打包镜像（二进制由宿主机 volumes 增量编译产出）
-FROM debian:trixie-slim
+# 供 CNB 流水线使用的轻量 Distroless 运行时打包镜像（二进制由宿主机 volumes 增量编译产出）
+FROM gcr.io/distroless/cc-debian13:nonroot
 
 ENV LOCO_ENV=production \
     APP_PORT=5150 \
@@ -8,20 +8,11 @@ ENV LOCO_ENV=production \
 
 WORKDIR /app
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates tzdata curl \
-    && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd -g 10001 app \
-    && useradd -u 10001 -g 10001 -M -s /usr/sbin/nologin app \
-    && mkdir -p /app/storages/logs /app/storages/uploads /app/storages/tmp \
-    && chown -R 10001:10001 /app/storages \
-    && ln -s /bin/locos /app/locos
+COPY --chown=65532:65532 storages/ /app/storages/
+COPY --chown=65532:65532 config/ /app/config/
+COPY --chown=65532:65532 locos /app/locos
 
-COPY --chown=10001:10001 config/ /app/config/
-COPY --chown=10001:10001 locos /bin/locos
-
-USER 10001:10001
+USER 65532:65532
 EXPOSE 5150
 
 ENTRYPOINT ["/app/locos"]

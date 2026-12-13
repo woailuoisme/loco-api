@@ -5,7 +5,6 @@ on:
   push:
     tags:
       - 'v*'
-  workflow_dispatch:
 
 concurrency:
   group: release-${{ github.ref }}
@@ -142,11 +141,11 @@ jobs:
           SEMVER="${VERSION#v}"
           OCI_TARGET="oci://${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/charts"
 
-          helm lint ./helm/loco-api
+          helm lint ./deploy/helm/loco-api
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login "${REGISTRY}" -u "${{ github.actor }}" --password-stdin
 
           mkdir -p dist
-          helm package ./helm/loco-api --version "${SEMVER}" --app-version "${VERSION}" -d dist
+          helm package ./deploy/helm/loco-api --version "${SEMVER}" --app-version "${VERSION}" -d dist
           helm push dist/*.tgz "${OCI_TARGET}"
 
   github-release:

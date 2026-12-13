@@ -2,7 +2,7 @@ x-app: &app
   image: docker.cnb.cool/ailuoga/loco-api:latest
   restart: unless-stopped
   env_file:
-    - path: .env.production
+    - ../../.env.production
   networks:
     - backend
   volumes:

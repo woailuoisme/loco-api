@@ -3,7 +3,9 @@
 
 .docker-build-base: &docker-build-base
   docker:
-    image: rust:1.100-trixie
+    build:
+      dockerfile: .cnb/Dockerfile.builder
+      by: [.cnb/Dockerfile.builder]
     volumes:
       - /usr/local/cargo/registry
       - /usr/local/cargo/git
@@ -15,21 +17,21 @@
       script: |
         set -euo pipefail
         export CARGO_TARGET_DIR="target/${TARGET_ARCH}"
-        cargo build --release --locked --bin locos
+        cargo build --release --locked --bin locos --target "${RUST_TARGET}"
 
         rm -rf .docker-ctx
-        mkdir -p .docker-ctx
+        mkdir -p .docker-ctx/storages/logs .docker-ctx/storages/uploads .docker-ctx/storages/tmp
         cp -a config .docker-ctx/config
-        cp "${CARGO_TARGET_DIR}/release/locos" .docker-ctx/locos
+        cp "${CARGO_TARGET_DIR}/${RUST_TARGET}/release/locos" .docker-ctx/locos
     - name: Package and push runtime image
       image: docker:27-cli
       script: |
         set -eu
         REGISTRY="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
-        TAG="${IMAGE_TAG:-${CNB_BRANCH##*/}}"
+        TAG="${CNB_BRANCH##*/}"
 
         echo "${CNB_TOKEN}" | docker login "${CNB_DOCKER_REGISTRY}" -u "${CNB_TOKEN_USER_NAME:-cnb}" --password-stdin
-        docker build -f .cnb/Dockerfile.runtime -t "${REGISTRY}:${TAG}-${TARGET_ARCH}" .docker-ctx
+        docker build --platform "linux/${TARGET_ARCH}" -f .cnb/Dockerfile.runtime -t "${REGISTRY}:${TAG}-${TARGET_ARCH}" .docker-ctx
         docker push "${REGISTRY}:${TAG}-${TARGET_ARCH}"
         rm -rf .docker-ctx
     - name: Notify arch build ready
@@ -46,13 +48,15 @@ v*:
         tags: cnb:arch:amd64
       env:
         TARGET_ARCH: amd64
+        RUST_TARGET: x86_64-unknown-linux-gnu
 
     build_arm64:
       <<: *docker-build-base
       runner:
-        tags: cnb:arch:arm64:v8
+        tags: cnb:arch:amd64
       env:
         TARGET_ARCH: arm64
+        RUST_TARGET: aarch64-unknown-linux-gnu
 
     release:
       services:
@@ -91,13 +95,12 @@ v*:
             HELM_REGISTRY="${CNB_HELM_REGISTRY:-helm.cnb.cool}"
             TARGET_NAMESPACE="${CNB_GROUP_SLUG_LOWERCASE:-${CNB_REPO_SLUG_LOWERCASE}}"
 
-            helm lint helm/loco-api
+            helm lint deploy/helm/loco-api
             echo "${CNB_TOKEN}" | helm registry login "${HELM_REGISTRY}" -u "${CNB_TOKEN_USER_NAME:-cnb}" --password-stdin
             mkdir -p dist
-            helm package helm/loco-api --version "${CHART_VERSION}" --app-version "${VERSION}" -d dist
+            helm package deploy/helm/loco-api --version "${CHART_VERSION}" --app-version "${VERSION}" -d dist
             helm push "dist/loco-api-${CHART_VERSION}.tgz" "oci://${HELM_REGISTRY}/${TARGET_NAMESPACE}"
 
-        # jobs 数组为串行：保证 RELEASE_NOTES.md 先生成
         - name: Changelog & Release
           jobs:
             - name: Generate Changelog with git-cliff
@@ -111,46 +114,3 @@ v*:
                 title: "Release ${CNB_BRANCH}"
                 descriptionFromFile: RELEASE_NOTES.md
                 latest: true
-
-# Web 手动触发构建：双架构构建并合并推送唯一 edge 标签
-$:
-  web_trigger:
-    build_amd64:
-      <<: *docker-build-base
-      runner:
-        tags: cnb:arch:amd64
-      env:
-        TARGET_ARCH: amd64
-        IMAGE_TAG: edge
-
-    build_arm64:
-      <<: *docker-build-base
-      runner:
-        tags: cnb:arch:arm64:v8
-      env:
-        TARGET_ARCH: arm64
-        IMAGE_TAG: edge
-
-    merge_edge:
-      services:
-        - docker
-      stages:
-        - name: Wait for amd64 build
-          type: cnb:await
-          options:
-            key: docker-build-amd64
-        - name: Wait for arm64 build
-          type: cnb:await
-          options:
-            key: docker-build-arm64
-        - name: Merge edge multi-arch manifest
-          image: docker:27-cli
-          script: |
-            set -eu
-            REGISTRY="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
-
-            echo "${CNB_TOKEN}" | docker login "${CNB_DOCKER_REGISTRY}" -u "${CNB_TOKEN_USER_NAME:-cnb}" --password-stdin
-            docker buildx imagetools create \
-              -t "${REGISTRY}:edge" \
-              "${REGISTRY}:edge-amd64" \
-              "${REGISTRY}:edge-arm64"

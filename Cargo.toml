@@ -126,8 +126,8 @@ opentelemetry-appender-tracing = { version = "0.33", default-features = false, f
 opentelemetry-semantic-conventions = { version = "0.33" }
 
 # 7. 表格、图像与二维码 (src/common)
-calamine = { version = "0.39", features = ["chrono"] }
-rust_xlsxwriter = { version = "0.105", features = [
+calamine = { version = "0.40", features = ["chrono"] }
+rust_xlsxwriter = { version = "0.106", features = [
   "constant_memory",
   "chrono",
   "serde",

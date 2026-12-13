@@ -11,6 +11,12 @@ updates:
       time: "09:00"
       timezone: "Asia/Shanghai"
     open-pull-requests-limit: 10
+    ignore:
+      # 以下依赖受 loco-rs 主版本类型绑定，禁止跨版本自动升级
+      - dependency-name: "validator"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "axum-test"
+        update-types: ["version-update:semver-major"]
     groups:
       cargo-minor-and-patch:
         patterns:

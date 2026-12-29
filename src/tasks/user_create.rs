@@ -1,10 +1,11 @@
 //! # 管理员用户创建任务
 //!
-//! 提供 `cargo loco task user:create` 命令行任务，用于通过命令行直接创建新用户、写入哈希密码并自动发送欢迎与邮箱验证邮件。
+//! 提供 `cargo loco task user:create` 命令行任务，用于通过命令行直接创建新用户与密码凭据
+//! （不产生无主 CLI Session；也不自动发信）。
 
 use loco_rs::prelude::*;
 
-use crate::{dtos::auth::SignUpEmailRequest, services::auth::SessionService};
+use crate::{dtos::auth::SignUpEmailRequest, models::user};
 
 /// 用户创建管理员任务
 pub struct UserCreate;
@@ -15,29 +16,16 @@ impl Task for UserCreate {
     fn task(&self) -> TaskInfo {
         TaskInfo {
             name: "user:create".to_string(),
-            detail: "通过命令行创建新用户，写入密码哈弃与账户记录。\n用法:\ncargo run task user:create email:user@example.com name:\"John Doe\" password:\"securepassword\"".to_string(),
+            detail: "通过命令行创建新用户，写入密码哈希与账户记录。\n用法:\ncargo loco task user:create email:user@example.com name:\"John Doe\" password:\"securepassword\"".to_string(),
         }
     }
 
     /// 执行用户创建流程
     async fn run(&self, app_context: &AppContext, vars: &task::Vars) -> Result<()> {
-        // 步骤 1: 解析命令行参数；若未在 CLI 传入，则自动通过 inquire 弹出交互提示
         let email = match vars.cli_arg("email") {
-            Ok(val) => {
-                if !val.contains('@') || !val.contains('.') {
-                    return Err(Error::string("电子邮箱格式不正确"));
-                }
-                val.to_string()
-            }
+            Ok(val) => val.to_string(),
             Err(_) => inquire::Text::new("请输入新用户的电子邮箱 (Email):")
                 .with_validator(inquire::required!("电子邮箱不能为空"))
-                .with_validator(|input: &str| {
-                    if input.contains('@') && input.contains('.') {
-                        Ok(inquire::validator::Validation::Valid)
-                    } else {
-                        Ok(inquire::validator::Validation::Invalid("电子邮箱格式不正确".into()))
-                    }
-                })
                 .prompt()
                 .map_err(|e| Error::string(&format!("取消或输入失败: {e}")))?,
         };
@@ -64,30 +52,36 @@ impl Task for UserCreate {
             password: secrecy::SecretString::from(password),
             name,
             image: None,
-            username: None,
         };
+        validator::Validate::validate(&sign_up_req).map_err(|e| Error::BadRequest(format!("用户参数校验失败: {e}")))?;
 
-        // 步骤 2: 调用 SessionService 进行用户与账户创建
-        let res = SessionService::sign_up_email(&app_context.db, &sign_up_req, None, None).await;
+        use secrecy::ExposeSecret;
+        let created = app_context
+            .db
+            .transaction_async({
+                let email = sign_up_req.email.trim().to_lowercase();
+                let name = sign_up_req.name.trim().to_string();
+                let password = sign_up_req.password.expose_secret().to_string();
+                async move |txn| {
+                    if user::Entity::find_by_email(txn, &email).await?.is_some() {
+                        return Err(crate::errors::AppError::email_exists(
+                            "An account with this email already exists",
+                        ));
+                    }
+                    let u = user::Entity::create_user(txn, &email, &name, None, None).await?;
+                    crate::models::account::Entity::create_credential(txn, u.id, &email, &password).await?;
+                    Ok::<_, crate::errors::AppError>(u)
+                }
+            })
+            .await
+            .map_err(|e| Error::string(&format!("创建用户失败: {e}")))?;
 
-        match res {
-            Ok(resource) => {
-                tracing::info!(
-                    user_id = %resource.user.id,
-                    email = %resource.user.email,
-                    name = %resource.user.name,
-                    "✅ 用户创建成功！"
-                );
-                Ok(())
-            }
-            Err(err) => {
-                tracing::error!(
-                    message = %err,
-                    user_email = %email,
-                    "通过 Task 创建用户失败"
-                );
-                Err(Error::string(&format!("创建用户失败: {err}")))
-            }
-        }
+        tracing::info!(
+            user_id = %created.id,
+            email = %created.email,
+            name = %created.name,
+            "用户创建成功"
+        );
+        Ok(())
     }
 }

@@ -23,6 +23,8 @@ server:
   host: http://localhost
   ident: ""
   middlewares:
+    remote_ip:
+      enable: true
 
 # 3. 后台任务模式 (测试必须同步阻塞完成)
 workers:
@@ -43,12 +45,12 @@ storage:
 
 # 6. 数据库配置
 database:
-  uri: <%= get_env(name="DB_URL_TEST", default="postgres://postgres:598f18a1c99d539ced6631add2b428b3@127.0.0.1:5432/loco_api_test") %>
+  uri: <%= get_env(name="DB_URL_TEST", default="postgres://postgres:postgres@127.0.0.1:5432/loco_api_test") %>
   enable_logging: false
   connect_timeout: <%= get_env(name="DB_CONNECT_TIMEOUT", default="500") %>
   idle_timeout: <%= get_env(name="DB_IDLE_TIMEOUT", default="500") %>
   min_connections: <%= get_env(name="DB_MIN_CONNECTIONS", default="1") %>
-  max_connections: <%= get_env(name="DB_MAX_CONNECTIONS", default="1") %>
+  max_connections: <%= get_env(name="DB_MAX_CONNECTIONS", default="5") %>
   auto_migrate: true
   dangerously_truncate: true
 
@@ -78,8 +80,11 @@ settings:
     meilisearch:
       host: "http://localhost:7700"
       prefix: "loco_test_"
-  system:
-    machine_id: 1
+  proxy:
+    trusted_hops: 1
+    trust_cf_connecting_ip: false
+  openapi:
+    enabled: true
   centrifugo:
     api_endpoint: "http://localhost:8000/api"
     api_key: "test_centrifugo_api_key"

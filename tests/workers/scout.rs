@@ -24,10 +24,10 @@ async fn test_scout_worker_update() {
     let worker = ScoutWorker::build(&boot.app_context);
 
     let args = ScoutJobArgs {
-        action: ScoutAction::Update,
         index_name: "articles".to_string(),
-        key: "1".to_string(),
-        document: Some(json!({"id": 1, "title": "Loco"})),
+        action: ScoutAction::Update {
+            document: json!({"id": 1, "title": "Loco"}),
+        },
     };
 
     let res = worker.perform(args).await;

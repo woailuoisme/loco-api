@@ -1,8 +1,8 @@
-ARG RUST_VERSION=1.100
-ARG CARGO_CHEF_VERSION=0.1.78
+ARG RUST_VERSION=1.101
+ARG CARGO_CHEF_VERSION=0.1.79
 
 # ── Chef 阶段 ─────────────────────────────────────────────────────────────────
-FROM lukemathwalker/cargo-chef:${CARGO_CHEF_VERSION}-rust-${RUST_VERSION} AS chef
+FROM  lukemathwalker/cargo-chef:${CARGO_CHEF_VERSION}-rust-${RUST_VERSION} AS chef
 WORKDIR /app
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 

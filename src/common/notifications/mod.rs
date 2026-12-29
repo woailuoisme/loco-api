@@ -43,7 +43,7 @@ pub mod notifiable;
 pub mod notification;
 
 pub use channel::Channel;
-pub use channels::{EmailChannel, TelegramChannel};
+pub use channels::{EmailChannel, RealtimeChannel as RealtimeNotifierChannel, TelegramChannel};
 pub use config::TelegramConfig;
 pub use hub::NotificationHub;
 pub use messages::{MailMessage, TelegramInlineButton, TelegramMessage, TelegramParseMode};

@@ -1,35 +1,88 @@
 //! # 异步通知队列后台 Worker (NotificationWorker)
 //!
-//! 该 Worker 负责从后台队列中消费异步通知任务，支持通过邮件 (Email)、Telegram
-//! 以及自定义渠道 (Custom Channel) 发送各类通知消息，实现业务逻辑与消息投递的解耦。
+//! 使用 tagged enum [`NotificationPayload`] 使非法消息组合在编译期不可表达，
+//! 涵盖 Email、Telegram、Realtime 以及认证 OTP 异步投递（替代请求线程同步发信）。
 
-use crate::common::notifications::{
-    Channel,
-    channels::{EmailChannel, RealtimeChannel, TelegramChannel},
-    messages::{MailMessage, TelegramMessage},
-};
-use crate::common::realtime::RealtimeMessage;
 use loco_rs::prelude::*;
 use serde::{Deserialize, Serialize};
 
-/// 通知处理后台 Worker (NotificationWorker)
+use crate::common::notifications::{
+    channels::{EmailChannel, RealtimeChannel, TelegramChannel},
+    messages::{MailMessage, TelegramMessage},
+    notifiable::Notifiable,
+    notification::{ChannelDispatch, Notification, resolve_dispatches},
+};
+use crate::common::realtime::RealtimeMessage;
+use crate::mailers::AuthMailer;
+
+/// 通知处理后台 Worker
 pub struct NotificationWorker {
     pub ctx: AppContext,
 }
 
-/// 队列作业参数对象 (NotificationJobArgs)
+/// 强类型通知作业载荷（消除 `channel` 与多个 `Option` 字段错配）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NotificationPayload {
+    Email {
+        recipient: String,
+        message: MailMessage,
+    },
+    Telegram {
+        recipient: String,
+        message: TelegramMessage,
+    },
+    Realtime {
+        recipient: String,
+        message: RealtimeMessage,
+    },
+    /// 认证 OTP 异步验证码邮件（通过 `AuthMailer` 模板渲染）
+    AuthOtp {
+        email: String,
+        name: String,
+        code: String,
+    },
+}
+
+/// 队列作业参数对象
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NotificationJobArgs {
-    /// 目标发送渠道
-    pub channel: Channel,
-    /// 接收路由目标 (邮箱 / Telegram Chat ID / 实时频道)
-    pub recipient: String,
-    /// 邮件消息包
-    pub mail_message: Option<MailMessage>,
-    /// Telegram 消息包
-    pub telegram_message: Option<TelegramMessage>,
-    /// 实时推送消息信封 (Centrifugo WebSocket)
-    pub realtime_message: Option<RealtimeMessage>,
+    pub payload: NotificationPayload,
+}
+
+impl NotificationWorker {
+    /// 将 `Notification` 按目标渠道拆分为强类型任务并异步入列
+    pub async fn enqueue<N, T>(ctx: &AppContext, notifiable: &N, notification: &T) -> Result<()>
+    where
+        N: Notifiable + ?Sized,
+        T: Notification + ?Sized,
+    {
+        for dispatch in resolve_dispatches(notifiable, notification) {
+            let payload = match dispatch {
+                ChannelDispatch::Email { message, recipient } => NotificationPayload::Email { recipient, message },
+                ChannelDispatch::Telegram { message, recipient } => {
+                    NotificationPayload::Telegram { recipient, message }
+                }
+                ChannelDispatch::Realtime { message, recipient } => {
+                    NotificationPayload::Realtime { recipient, message }
+                }
+            };
+            Self::perform_later(ctx, NotificationJobArgs { payload }).await?;
+        }
+        Ok(())
+    }
+
+    /// 异步投递认证 OTP 邮件
+    pub async fn enqueue_auth_otp(ctx: &AppContext, email: String, name: String, code: String) -> Result<()> {
+        Self::perform_later(
+            ctx,
+            NotificationJobArgs {
+                payload: NotificationPayload::AuthOtp { email, name, code },
+            },
+        )
+        .await?;
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -39,32 +92,19 @@ impl BackgroundWorker<NotificationJobArgs> for NotificationWorker {
     }
 
     async fn perform(&self, args: NotificationJobArgs) -> Result<()> {
-        match args.channel {
-            Channel::Email => {
-                if let Some(msg) = &args.mail_message {
-                    EmailChannel::send(&self.ctx, &args.recipient, msg).await?;
-                } else {
-                    tracing::warn!("后台队列 Email Job 跳过: 未提供 MailMessage 内容");
-                }
+        match args.payload {
+            NotificationPayload::Email { recipient, message } => {
+                EmailChannel::send(&self.ctx, &recipient, &message).await
             }
-            Channel::Telegram => {
-                if let Some(msg) = &args.telegram_message {
-                    TelegramChannel::send(&self.ctx, &args.recipient, msg).await?;
-                } else {
-                    tracing::warn!("后台队列 Telegram Job 跳过: 未提供 TelegramMessage 内容");
-                }
+            NotificationPayload::Telegram { recipient, message } => {
+                TelegramChannel::send(&self.ctx, &recipient, &message).await
             }
-            Channel::Realtime => {
-                if let Some(msg) = &args.realtime_message {
-                    RealtimeChannel::send(&self.ctx, &args.recipient, msg).await?;
-                } else {
-                    tracing::warn!("后台队列 Realtime Job 跳过: 未提供 RealtimeMessage 内容");
-                }
+            NotificationPayload::Realtime { recipient, message } => {
+                RealtimeChannel::send(&self.ctx, &recipient, &message).await
             }
-            Channel::Custom(name) => {
-                tracing::info!("自定义后台队列通知渠道暂未配置处理器: {}", name);
+            NotificationPayload::AuthOtp { email, name, code } => {
+                AuthMailer::send_otp_to_email(&self.ctx, &email, &name, &code).await
             }
         }
-        Ok(())
     }
 }

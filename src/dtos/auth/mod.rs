@@ -8,9 +8,6 @@ pub use session::*;
 mod otp;
 #[doc(inline)]
 pub use otp::*;
-mod magic_link;
-#[doc(inline)]
-pub use magic_link::*;
 mod two_factor;
 #[doc(inline)]
 pub use two_factor::*;

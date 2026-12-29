@@ -10,7 +10,7 @@ logger:
   pretty_backtrace: false
   level: <%= get_env(name="LOG_LEVEL", default="info") %>
   # 覆盖日志过滤器 (屏蔽启动时冗长的路由与中间件注册日志，亦可通过 LOGGER_OVERRIDE_FILTER 覆写)
-  override_filter: <%= get_env(name="LOGGER_OVERRIDE_FILTER", default="info,loco_rs::controller::app_routes=warn") %>
+  override_filter: <%= get_env(name="LOGGER_OVERRIDE_FILTER", default="info,loco_rs::controller::app_routes=warn,opentelemetry=warn,reqwest=warn,hyper=warn,h2=warn") %>
   # json 格式便于 Loki, Datadog, ELK 等日志收集系统结构化索引
   format: json
   file_appender:
@@ -36,16 +36,21 @@ server:
       enable: true
     cors:
       enable: true
-      allow_origins:
-        - "<%= get_env(name='CORS_ALLOWED_ORIGINS', default='*') %>"
+      allow_origins: <% for origin in get_env(name="CORS_ALLOWED_ORIGINS") | split(pat=",") %><% if origin | trim != "" %><%= "\n        - " %>"<%= origin | trim %>"<% endif %><% endfor %>
+      allow_credentials: true
       allow_headers:
         - "content-type"
         - "authorization"
         - "accept"
+        - "x-better-auth-challenge"
+        - "x-request-id"
+        - "idempotency-key"
+        - "traceparent"
       allow_methods:
         - "GET"
         - "POST"
         - "PUT"
+        - "PATCH"
         - "DELETE"
         - "OPTIONS"
     compression:
@@ -83,7 +88,7 @@ mailer:
     enable: true
     host: <%= get_env(name="MAIL_HOST") %>
     port: <%= get_env(name="MAIL_PORT", default="587") %>
-    secure: <%= get_env(name="MAIL_SECURE", default="false") %>
+    secure: <%= get_env(name="MAIL_SECURE", default="true") %>
     auth:
       user: <%= get_env(name="MAIL_USERNAME") %>
       password: <%= get_env(name="MAIL_PASSWORD") %>
@@ -148,8 +153,11 @@ settings:
       host: "<%= get_env(name='MEILISEARCH_HOST', default='') %>"
       key: "<%= get_env(name='MEILISEARCH_KEY', default='') %>"
       prefix: "<%= get_env(name='MEILISEARCH_INDEX_PREFIX', default='loco_prod_') %>"
-  system:
-    machine_id: <%= get_env(name="MACHINE_ID", default="1") %>
+  proxy:
+    trusted_hops: <%= get_env(name="PROXY_TRUSTED_HOPS", default="1") %>
+    trust_cf_connecting_ip: <%= get_env(name="PROXY_TRUST_CF_CONNECTING_IP", default="false") %>
+  openapi:
+    enabled: <%= get_env(name="OPENAPI_ENABLED", default="false") %>
   centrifugo:
     api_endpoint: "<%= get_env(name='CENTRIFUGO_API_ENDPOINT', default='http://centrifugo:8000/api') %>"
     api_key: "<%= get_env(name='CENTRIFUGO_API_KEY', default='') %>"

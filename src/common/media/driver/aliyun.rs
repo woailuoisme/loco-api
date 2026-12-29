@@ -1,6 +1,8 @@
 //! # 阿里云 OSS 图片处理驱动 (Aliyun OSS Image Driver)
 
-use super::{ImageDriver, ImageOptions, ResizeFit};
+use super::{
+    ImageDriver, ImageOptions, ResizeFit, encode_path_segments, sanitize_image_format, strip_scheme_and_trailing_slash,
+};
 
 /// 阿里云 OSS 图片处理服务驱动
 ///
@@ -13,40 +15,29 @@ pub struct AliyunOssDriver {
 
 impl AliyunOssDriver {
     pub fn new(bucket: impl Into<String>, endpoint: impl Into<String>) -> Self {
-        let mut ep = endpoint.into();
-        if let Some(stripped) = ep.strip_prefix("https://") {
-            ep = stripped.to_string();
-        } else if let Some(stripped) = ep.strip_prefix("http://") {
-            ep = stripped.to_string();
-        }
-        if ep.ends_with('/') {
-            ep.pop();
-        }
-
         Self {
-            bucket: bucket.into(),
-            endpoint: ep,
+            bucket: bucket.into().trim().to_string(),
+            endpoint: strip_scheme_and_trailing_slash(&endpoint.into()),
         }
     }
 }
 
 impl ImageDriver for AliyunOssDriver {
     fn build_url(&self, relative_path: &str, options: &ImageOptions) -> String {
-        let clean_path = relative_path.trim_start_matches('/');
-        let base_url = format!("https://{}.{}/{}", self.bucket, self.endpoint, clean_path);
+        let encoded_path = encode_path_segments(relative_path);
+        let base_url = format!("https://{}.{}/{}", self.bucket, self.endpoint, encoded_path);
 
         let mut actions = Vec::new();
 
-        // 1. Resize 处理
         if options.width.is_some() || options.height.is_some() {
-            let mut resize_parts = Vec::new();
-            resize_parts.push("resize".to_string());
+            let mut resize_parts = vec!["resize".to_string()];
 
             if let Some(fit) = options.fit {
                 let m = match fit {
                     ResizeFit::Cover => "m_fill",
                     ResizeFit::Contain => "m_fit",
-                    ResizeFit::Fill => "m_mfit",
+                    // 强制拉伸填满目标宽高应使用 m_fixed
+                    ResizeFit::Fill => "m_fixed",
                     ResizeFit::Inside => "m_lfit",
                     ResizeFit::Outside => "m_mfit",
                 };
@@ -63,21 +54,18 @@ impl ImageDriver for AliyunOssDriver {
             actions.push(resize_parts.join(","));
         }
 
-        // 2. Format 转换
-        if let Some(fmt) = &options.format {
+        if let Some(fmt) = options.format.as_deref().and_then(sanitize_image_format) {
             actions.push(format!("format,{fmt}"));
         }
 
-        // 3. 质量压缩
         if let Some(q) = options.quality {
-            actions.push(format!("quality,q_{q}"));
+            actions.push(format!("quality,q_{}", q.clamp(1, 100)));
         }
 
         if actions.is_empty() {
             base_url
         } else {
-            let action_str = actions.join("/");
-            format!("{base_url}?x-oss-process=image/{action_str}")
+            format!("{base_url}?x-oss-process=image/{}", actions.join("/"))
         }
     }
 }

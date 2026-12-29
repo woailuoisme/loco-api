@@ -58,24 +58,43 @@ fn extract_cookie_lang(req: &Request) -> Option<&'static str> {
         .and_then(match_supported_locale)
 }
 
-/// 从 Accept-Language 请求头协商提取语言标识
+/// 从 `Accept-Language` 请求头按 `q=` 权重降序协商提取语言标识
 fn extract_header_lang(req: &Request) -> Option<&'static str> {
-    req.headers()
-        .get(header::ACCEPT_LANGUAGE)?
-        .to_str()
-        .ok()?
+    let raw = req.headers().get(header::ACCEPT_LANGUAGE)?.to_str().ok()?;
+    let mut candidates: Vec<(f32, usize, &str)> = raw
         .split(',')
-        .find_map(|part| match_supported_locale(part.split(';').next()?))
+        .enumerate()
+        .filter_map(|(idx, part)| {
+            let mut segs = part.split(';');
+            let lang = segs.next()?.trim();
+            if lang.is_empty() {
+                return None;
+            }
+            let q = segs
+                .find_map(|s| s.trim().strip_prefix("q="))
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .unwrap_or(1.0);
+            (q > 0.0 && q.is_finite()).then_some((q, idx, lang))
+        })
+        .collect();
+    candidates.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    candidates
+        .into_iter()
+        .find_map(|(_, _, lang)| match_supported_locale(lang))
 }
 
+/// 请求级 Locale 扩展，替代进程全局 `rust_i18n::set_locale`，避免跨异步任务数据竞争
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RequestLocale(pub &'static str);
+
 /// HTTP 多语言解析中间件处理函数
-pub async fn i18n_middleware(req: Request, next: Next) -> Response {
+pub async fn i18n_middleware(mut req: Request, next: Next) -> Response {
     let locale = extract_query_lang(&req)
         .or_else(|| extract_cookie_lang(&req))
         .or_else(|| extract_header_lang(&req))
         .unwrap_or("en");
 
-    rust_i18n::set_locale(locale);
+    req.extensions_mut().insert(RequestLocale(locale));
     next.run(req).await
 }
 

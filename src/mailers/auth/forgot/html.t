@@ -16,7 +16,7 @@
           <tr>
             <td style="background-color: #0f172a; padding: 28px 32px; text-align: left;">
               <span style="font-size: 20px; font-weight: 700; color: #ffffff; letter-spacing: -0.5px;">
-                {{ app_name | default(value='Loco') }}
+                {{ app_name | default(value='Loco') | escape }}
               </span>
             </td>
           </tr>
@@ -29,18 +29,18 @@
               </h1>
               
               <p style="margin: 0 0 16px 0; font-size: 15px; line-height: 1.6; color: #475569;">
-                尊敬的 <strong>{{ name }}</strong>：
+                尊敬的 <strong>{{ name | escape }}</strong>：
               </p>
               
               <p style="margin: 0 0 28px 0; font-size: 15px; line-height: 1.6; color: #475569;">
-                我们收到了为您的 <strong>{{ app_name | default(value='Loco') }}</strong> 账户重置密码的申请。请点击下方按钮设置新密码：
+                我们收到了为您的 <strong>{{ app_name | default(value='Loco') | escape }}</strong> 账户重置密码的申请。请点击下方按钮设置新密码：
               </p>
 
               <!-- CTA Button -->
               <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin: 0 0 28px 0;">
                 <tr>
                   <td align="center" style="border-radius: 8px; background-color: #dc2626;">
-                    <a href="{{host}}/reset#{{resetToken}}" target="_blank" style="display: inline-block; padding: 14px 28px; font-size: 15px; font-weight: 600; color: #ffffff; text-decoration: none; border-radius: 8px; background-color: #dc2626;">
+                    <a href="{{ host | escape }}/reset#{{ resetToken | escape }}" target="_blank" style="display: inline-block; padding: 14px 28px; font-size: 15px; font-weight: 600; color: #ffffff; text-decoration: none; border-radius: 8px; background-color: #dc2626;">
                       重置我的密码
                     </a>
                   </td>
@@ -48,7 +48,7 @@
               </table>
 
               <!-- Safety Warning Box -->
-              <div style="background-color: #fffbebfb; border-left: 4px solid #f59e0b; padding: 14px 16px; border-radius: 4px; margin-bottom: 24px;">
+              <div style="background-color: #fffbeb; border-left: 4px solid #f59e0b; padding: 14px 16px; border-radius: 4px; margin-bottom: 24px;">
                 <p style="margin: 0; font-size: 13px; line-height: 1.5; color: #b45309;">
                   ⚠️ <strong>安全警示：</strong> 此重置链接将在 30 分钟内失效。如果您未曾发起此重置申请，请忽略此邮件，您的账户密码不会被改变。
                 </p>
@@ -59,8 +59,8 @@
                 如果按钮无法点击，请复制下方链接到浏览器中打开：
               </p>
               <p style="margin: 0; font-size: 12px; line-height: 1.4; word-break: break-all;">
-                <a href="{{host}}/reset#{{resetToken}}" style="color: #dc2626; text-decoration: underline;">
-                  {{host}}/reset#{{resetToken}}
+                <a href="{{ host | escape }}/reset#{{ resetToken | escape }}" style="color: #dc2626; text-decoration: underline;">
+                  {{ host | escape }}/reset#{{ resetToken | escape }}
                 </a>
               </p>
             </td>
@@ -70,8 +70,8 @@
           <tr>
             <td style="background-color: #f8fafc; padding: 20px 32px; border-top: 1px solid #f1f5f9; text-align: center;">
               <p style="margin: 0; font-size: 12px; color: #94a3b8; line-height: 1.5;">
-                本邮件由 {{ app_name | default(value='Loco') }} 系统自动发送，请勿直接回复。<br>
-                &copy; {{ app_name | default(value='Loco') }}. All rights reserved.
+                本邮件由 {{ app_name | default(value='Loco') | escape }} 系统自动发送，请勿直接回复。<br>
+                &copy; {{ app_name | default(value='Loco') | escape }}. All rights reserved.
               </p>
             </td>
           </tr>

@@ -105,37 +105,80 @@ impl UploadConfig {
     }
 }
 
-/// 处理完成的单文件结果结构
-#[derive(Debug, Clone)]
-pub struct ProcessedUpload {
-    /// 存储 Key (相对路径)
-    pub key: String,
-    /// 清理后的文件名
-    pub filename: String,
-    /// 文件实际字节数
-    pub size: usize,
-    /// MIME Content-Type
-    pub content_type: Option<String>,
-    /// 文件二进制数据
-    pub bytes: Vec<u8>,
-}
-
 /// 高性能文件上传处理工具
 pub struct UploadUtil;
 
 impl UploadUtil {
-    /// 安全清理文件名（使用 `Cow` 实现无路径分隔符时的零堆分配）
+    /// 安全清理文件名（拦截空名、`.`、`..`、控制字符与路径分隔符）
+    #[must_use]
     pub fn sanitize_filename(raw_filename: Option<&str>) -> Cow<'_, str> {
-        let name = raw_filename.unwrap_or("unnamed_file");
-        if name.contains('\\') || name.contains('/') {
-            let normalized = name.replace('\\', "/");
-            let safe_name = StdPath::new(&normalized)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("unnamed_file");
-            Cow::Owned(safe_name.to_string())
+        let name = raw_filename.unwrap_or("unnamed_file").trim();
+        let needs_sanitize = name.is_empty()
+            || matches!(name, "." | "..")
+            || name.contains(['\\', '/'])
+            || name.chars().any(char::is_control);
+
+        if !needs_sanitize {
+            return Cow::Borrowed(name);
+        }
+
+        let cleaned: String = name.replace('\\', "/").chars().filter(|c| !c.is_control()).collect();
+        let candidate = StdPath::new(&cleaned)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty() && !matches!(*s, "." | ".."))
+            .unwrap_or("unnamed_file");
+        Cow::Owned(candidate.to_string())
+    }
+
+    /// 校验并归一化存储相对路径 Key（阻止空路径、前导/尾随斜杠、`.`、`..` 与控制字符）
+    pub fn sanitize_key(raw: &str) -> Result<String> {
+        use std::path::Component;
+
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.ends_with('/')
+            || trimmed.chars().any(char::is_control)
+            || trimmed.contains('\\')
+        {
+            return Err(Error::BadRequest("Invalid file path".to_string()));
+        }
+
+        let mut parts = Vec::new();
+        for comp in StdPath::new(trimmed).components() {
+            match comp {
+                Component::Normal(seg) => {
+                    let s = seg
+                        .to_str()
+                        .ok_or_else(|| Error::BadRequest("Invalid file path encoding".to_string()))?;
+                    if s.is_empty() || matches!(s, "." | "..") {
+                        return Err(Error::BadRequest("Invalid file path".to_string()));
+                    }
+                    parts.push(s);
+                }
+                _ => return Err(Error::BadRequest("Invalid file path".to_string())),
+            }
+        }
+
+        if parts.is_empty() {
+            return Err(Error::BadRequest("Invalid file path".to_string()));
+        }
+        Ok(parts.join("/"))
+    }
+
+    /// 基于文件头魔数检测是否为安全栅格图片（PNG / JPEG / GIF / WebP，排除 SVG）
+    #[must_use]
+    pub fn sniff_safe_image_mime(bytes: &[u8]) -> Option<&'static str> {
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some("image/png")
+        } else if bytes.starts_with(b"\xff\xd8\xff") {
+            Some("image/jpeg")
+        } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+            Some("image/gif")
+        } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+            Some("image/webp")
         } else {
-            Cow::Borrowed(name)
+            None
         }
     }
 
@@ -161,10 +204,12 @@ impl UploadUtil {
             return Err(Error::BadRequest(format!("File extension '.{ext}' is not allowed")));
         }
 
-        // 校验 MIME 类型白名单
+        // 校验 MIME 类型白名单（大小写不敏感前缀匹配）
         if let Some(ref allowed_mimes) = config.allowed_mime_prefixes {
-            let ct = content_type.unwrap_or("");
-            let matched = allowed_mimes.iter().any(|prefix| ct.starts_with(prefix));
+            let ct = content_type.unwrap_or("").to_ascii_lowercase();
+            let matched = allowed_mimes
+                .iter()
+                .any(|prefix| ct.starts_with(&prefix.to_ascii_lowercase()));
             if !matched {
                 tracing::warn!(filename = %filename, content_type = ?content_type, "MIME type not allowed");
                 return Err(Error::BadRequest(format!("Content-Type '{ct}' is not allowed")));
@@ -183,7 +228,8 @@ impl UploadUtil {
             tracing::warn!(error = %err, "Error reading multipart chunk stream");
             Error::BadRequest(format!("Failed to read stream chunk: {err}"))
         })? {
-            if buffer.len() + chunk.len() > max_size {
+            let next_len = buffer.len().checked_add(chunk.len());
+            if next_len.is_none_or(|total| total > max_size) {
                 tracing::warn!(
                     current_len = buffer.len(),
                     chunk_len = chunk.len(),
@@ -214,30 +260,30 @@ impl UploadUtil {
         };
 
         let prefix = config.prefix.trim_matches('/');
+        let join_prefix = |rest: String| {
+            if prefix.is_empty() {
+                rest
+            } else {
+                format!("{prefix}/{rest}")
+            }
+        };
 
         match config.naming_strategy {
             NamingStrategy::Uuid => {
-                let uuid = Uuid::new_v4();
-                format!("{prefix}/{yyyy}/{mm}/{dd}/{uuid}{ext_suffix}")
+                let uuid = Uuid::now_v7();
+                join_prefix(format!("{yyyy}/{mm}/{dd}/{uuid}{ext_suffix}"))
             }
             NamingStrategy::DateUuid => {
                 let date_str = now.format("%Y%m%d_%H%M%S").to_string();
-                let uuid = Uuid::new_v4();
-                format!("{prefix}/{date_str}_{uuid}/{filename}")
+                let uuid = Uuid::now_v7();
+                join_prefix(format!("{date_str}_{uuid}/{filename}"))
             }
             NamingStrategy::Hash => {
-                let hash_bytes = Sha256::digest(bytes);
-                let hash_result = hash_bytes.iter().fold(String::with_capacity(64), |mut acc, byte| {
-                    use std::fmt::Write;
-                    let _ = write!(acc, "{byte:02x}");
-                    acc
-                });
+                let hash_result = hex::encode(Sha256::digest(bytes));
                 let hash_sub = &hash_result[..2];
-                format!("{prefix}/{hash_sub}/{hash_result}{ext_suffix}")
+                join_prefix(format!("{hash_sub}/{hash_result}{ext_suffix}"))
             }
-            NamingStrategy::Original => {
-                format!("{prefix}/{yyyy}/{mm}/{dd}/{filename}")
-            }
+            NamingStrategy::Original => join_prefix(format!("{yyyy}/{mm}/{dd}/{filename}")),
         }
     }
 }
@@ -249,6 +295,10 @@ mod tests {
     #[test]
     fn test_sanitize_filename() {
         assert_eq!(UploadUtil::sanitize_filename(Some("../../etc/passwd")), "passwd");
+        assert_eq!(UploadUtil::sanitize_filename(Some("..")), "unnamed_file");
+        assert_eq!(UploadUtil::sanitize_filename(Some(".")), "unnamed_file");
+        assert_eq!(UploadUtil::sanitize_filename(Some("")), "unnamed_file");
+        assert_eq!(UploadUtil::sanitize_filename(Some("bad\0name.png")), "badname.png");
         assert_eq!(
             UploadUtil::sanitize_filename(Some("C:\\Windows\\system32\\cmd.exe")),
             "cmd.exe"
@@ -260,6 +310,20 @@ mod tests {
         } else {
             panic!("Expected borrowed Cow for safe filename");
         }
+    }
+
+    #[test]
+    fn test_sanitize_key_and_sniff_mime() {
+        assert!(UploadUtil::sanitize_key("").is_err());
+        assert!(UploadUtil::sanitize_key("./foo").is_err());
+        assert!(UploadUtil::sanitize_key("../foo").is_err());
+        assert!(UploadUtil::sanitize_key("dir/").is_err());
+        assert_eq!(UploadUtil::sanitize_key("a/b/c.png").unwrap(), "a/b/c.png");
+        assert_eq!(
+            UploadUtil::sniff_safe_image_mime(b"\x89PNG\r\n\x1a\nrest"),
+            Some("image/png")
+        );
+        assert_eq!(UploadUtil::sniff_safe_image_mime(b"<svg></svg>"), None);
     }
 
     #[test]

@@ -3,7 +3,6 @@
 pub use super::account::Entity as Account;
 pub use super::invitation::Entity as Invitation;
 pub use super::member::Entity as Member;
-pub use super::notifications::Entity as Notifications;
 pub use super::organization::Entity as Organization;
 pub use super::session::Entity as Session;
 pub use super::two_factor::Entity as TwoFactor;

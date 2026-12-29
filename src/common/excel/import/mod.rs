@@ -7,7 +7,6 @@ pub use chunk::{ChunkImportSummary, import_in_chunks_from_reader};
 pub use reader::ExcelRow;
 
 use crate::common::consts;
-use calamine::{Reader, Xlsx};
 use loco_rs::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
@@ -70,61 +69,22 @@ impl Default for ImportOptions {
     }
 }
 
-/// 将二进制 `.xlsx` 字节流解析为强类型列表与错误集合（支持泛型 `impl AsRef<[u8]>` 入参，支持自动拆分的多 Sheet 连续解析）
-pub fn import_from_bytes<T: ExcelImport>(bytes: impl AsRef<[u8]>) -> Result<ImportResult<T>, Error> {
+/// 将二进制 `.xlsx` 字节流解析为强类型列表与错误集合（复用带 Zip 炸弹保护的 `import_in_chunks_from_reader`）
+pub fn import_from_bytes<T: ExcelImport + Clone>(bytes: impl AsRef<[u8]>) -> Result<ImportResult<T>, Error> {
     let slice = bytes.as_ref();
     if slice.is_empty() {
         return Err(Error::BadRequest("Excel 导入数据字节流为空".to_string()));
     }
 
-    let cursor = Cursor::new(slice);
-    let mut workbook: Xlsx<_> = calamine::open_workbook_from_rs(cursor).map_err(|e| {
-        tracing::error!("打开 Excel 文件字节流失败: {:?}", e);
-        Error::BadRequest("无法识别的 Excel 文件格式".to_string())
+    let mut valid_rows = Vec::new();
+    let options = ImportOptions::default();
+    let summary = import_in_chunks_from_reader(Cursor::new(slice), &options, |chunk: &[T]| {
+        valid_rows.extend(chunk.iter().cloned());
+        Ok(())
     })?;
 
-    let target_sheets = reader::resolve_target_sheets(&workbook.sheet_names(), T::sheet_name())?;
-
-    let mut valid_rows = Vec::new();
-    let mut errors = Vec::new();
-    let max_errors = consts::excel::MAX_IMPORT_ERRORS;
-
-    for sheet_name in target_sheets {
-        let range = match workbook.worksheet_range(&sheet_name) {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::error!("读取工作表 '{}' 失败: {:?}", sheet_name, e);
-                continue;
-            }
-        };
-
-        let mut rows_iter = range.rows();
-        let Some(header_row) = rows_iter.next() else {
-            continue;
-        };
-
-        let headers_map = reader::build_headers_map(header_row);
-
-        for (row_idx, row_cells) in rows_iter.enumerate() {
-            if errors.len() >= max_errors {
-                tracing::warn!("Excel 导入错误收集达到熔断阀值 ({})，提前终止后续行解析", max_errors);
-                break;
-            }
-
-            let line_number = row_idx + 2;
-
-            if reader::is_empty_row(row_cells) {
-                continue;
-            }
-
-            let excel_row = ExcelRow::new(line_number, &headers_map, row_cells);
-
-            match T::from_row(&excel_row) {
-                Ok(item) => valid_rows.push(item),
-                Err(mut errs) => errors.append(&mut errs),
-            }
-        }
-    }
-
-    Ok(ImportResult { valid_rows, errors })
+    Ok(ImportResult {
+        valid_rows,
+        errors: summary.errors,
+    })
 }

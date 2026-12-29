@@ -7,18 +7,23 @@ use serde::{Deserialize, Serialize};
 #[sea_orm(table_name = "account")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
-    pub id: String,
-    pub user_id: String,
-    #[sea_orm(unique_key = "idx_account_provider_account")]
+    pub id: Uuid,
+    pub user_id: Uuid,
+    #[sea_orm(column_type = "Text", unique_key = "idx_account_provider_account")]
     pub account_id: String,
-    #[sea_orm(unique_key = "idx_account_provider_account")]
+    #[sea_orm(column_type = "Text", unique_key = "idx_account_provider_account")]
     pub provider_id: String,
+    #[sea_orm(column_type = "Text", nullable)]
     pub password: Option<String>,
+    #[sea_orm(column_type = "Text", nullable)]
     pub access_token: Option<String>,
+    #[sea_orm(column_type = "Text", nullable)]
     pub refresh_token: Option<String>,
+    #[sea_orm(column_type = "Text", nullable)]
     pub id_token: Option<String>,
     pub access_token_expires_at: Option<DateTimeWithTimeZone>,
     pub refresh_token_expires_at: Option<DateTimeWithTimeZone>,
+    #[sea_orm(column_type = "Text", nullable)]
     pub scope: Option<String>,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,

@@ -98,35 +98,12 @@ pub struct MemberResource {
 impl From<member::Model> for MemberResource {
     fn from(m: member::Model) -> Self {
         Self {
-            id: m.id,
-            organization_id: m.organization_id,
-            user_id: m.user_id,
+            id: m.id.to_string(),
+            organization_id: m.organization_id.to_string(),
+            user_id: m.user_id.to_string(),
             role: m.role,
             created_at: m.created_at,
             user: None,
-        }
-    }
-}
-
-/// 当前活跃成员响应数据对象 [Response DTO]
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ActiveMemberResource {
-    pub id: String,
-    pub organization_id: String,
-    pub user_id: String,
-    pub role: String,
-    pub created_at: DateTime<FixedOffset>,
-}
-
-impl From<member::Model> for ActiveMemberResource {
-    fn from(m: member::Model) -> Self {
-        Self {
-            id: m.id,
-            organization_id: m.organization_id,
-            user_id: m.user_id,
-            role: m.role,
-            created_at: m.created_at,
         }
     }
 }
@@ -141,19 +118,19 @@ pub struct InvitationResource {
     pub role: String,
     pub status: String,
     pub expires_at: DateTime<FixedOffset>,
-    pub inviter_id: String,
+    pub inviter_id: Option<String>,
 }
 
 impl From<invitation::Model> for InvitationResource {
     fn from(m: invitation::Model) -> Self {
         Self {
-            id: m.id,
-            organization_id: m.organization_id,
+            id: m.id.to_string(),
+            organization_id: m.organization_id.to_string(),
             email: m.email,
             role: m.role,
             status: m.status,
             expires_at: m.expires_at,
-            inviter_id: m.inviter_id,
+            inviter_id: m.inviter_id.map(|id| id.to_string()),
         }
     }
 }

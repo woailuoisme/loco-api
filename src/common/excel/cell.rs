@@ -5,6 +5,7 @@
 pub enum CellValue {
     String(String),
     Int(i64),
+    UInt(u64),
     Float(f64),
     Bool(bool),
     Date(chrono::NaiveDate),
@@ -44,7 +45,7 @@ impl From<u32> for CellValue {
 
 impl From<u64> for CellValue {
     fn from(val: u64) -> Self {
-        Self::Int(val as i64)
+        Self::UInt(val)
     }
 }
 

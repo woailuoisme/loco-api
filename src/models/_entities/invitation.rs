@@ -7,13 +7,16 @@ use serde::{Deserialize, Serialize};
 #[sea_orm(table_name = "invitation")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
-    pub id: String,
-    pub organization_id: String,
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    #[sea_orm(column_type = "Text")]
     pub email: String,
+    #[sea_orm(column_type = "Text")]
     pub role: String,
+    #[sea_orm(column_type = "Text")]
     pub status: String,
     pub expires_at: DateTimeWithTimeZone,
-    pub inviter_id: String,
+    pub inviter_id: Option<Uuid>,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
 }
@@ -25,7 +28,7 @@ pub enum Relation {
         from = "Column::OrganizationId",
         to = "super::organization::Column::Id",
         on_update = "NoAction",
-        on_delete = "Cascade"
+        on_delete = "SetNull"
     )]
     Organization,
     #[sea_orm(
@@ -33,7 +36,7 @@ pub enum Relation {
         from = "Column::InviterId",
         to = "super::user::Column::Id",
         on_update = "NoAction",
-        on_delete = "Cascade"
+        on_delete = "SetNull"
     )]
     User,
 }

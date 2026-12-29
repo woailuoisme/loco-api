@@ -7,15 +7,17 @@ use serde::{Deserialize, Serialize};
 #[sea_orm(table_name = "session")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
-    pub id: String,
-    pub user_id: String,
-    #[sea_orm(unique)]
+    pub id: Uuid,
+    pub user_id: Uuid,
+    #[sea_orm(column_type = "Text", unique)]
     pub token: String,
     pub expires_at: DateTimeWithTimeZone,
+    #[sea_orm(column_type = "Text", nullable)]
     pub ip_address: Option<String>,
+    #[sea_orm(column_type = "Text", nullable)]
     pub user_agent: Option<String>,
-    pub active_organization_id: Option<String>,
-    pub impersonated_by: Option<String>,
+    pub active_organization_id: Option<Uuid>,
+    pub impersonated_by: Option<Uuid>,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
 }

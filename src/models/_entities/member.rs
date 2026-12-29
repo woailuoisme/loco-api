@@ -7,11 +7,12 @@ use serde::{Deserialize, Serialize};
 #[sea_orm(table_name = "member")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
-    pub id: String,
+    pub id: Uuid,
     #[sea_orm(unique_key = "idx_member_org_user")]
-    pub organization_id: String,
+    pub organization_id: Uuid,
     #[sea_orm(unique_key = "idx_member_org_user")]
-    pub user_id: String,
+    pub user_id: Uuid,
+    #[sea_orm(column_type = "Text")]
     pub role: String,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,

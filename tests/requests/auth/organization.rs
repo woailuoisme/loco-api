@@ -11,7 +11,7 @@ async fn test_organization_full_lifecycle_and_members() {
         // 1. 注册 Owner 用户与普通成员用户
         let owner_email = format!("owner_{}@example.com", Uuid::new_v4().simple());
         let owner_reg = request
-            .post("/v1/users")
+            .post("/v1/auth/sign-up/email")
             .add_header("x-forwarded-for", "10.30.2.1")
             .json(&serde_json::json!({
                 "email": owner_email,
@@ -20,11 +20,11 @@ async fn test_organization_full_lifecycle_and_members() {
             }))
             .await;
         assert_eq!(owner_reg.status_code(), StatusCode::CREATED);
-        let owner_auth: AuthSessionResource = serde_json::from_str(&owner_reg.text()).unwrap();
+        let owner_auth: AuthResource = serde_json::from_str(&owner_reg.text()).unwrap();
 
         let member_email = format!("member_{}@example.com", Uuid::new_v4().simple());
         let member_reg = request
-            .post("/v1/users")
+            .post("/v1/auth/sign-up/email")
             .add_header("x-forwarded-for", "10.30.2.2")
             .json(&serde_json::json!({
                 "email": member_email,
@@ -33,12 +33,12 @@ async fn test_organization_full_lifecycle_and_members() {
             }))
             .await;
         assert_eq!(member_reg.status_code(), StatusCode::CREATED);
-        let member_auth: AuthSessionResource = serde_json::from_str(&member_reg.text()).unwrap();
+        let member_auth: AuthResource = serde_json::from_str(&member_reg.text()).unwrap();
 
         // 2. 创建新组织
         let slug = format!("acme-{}", &Uuid::new_v4().simple().to_string()[..6]);
         let create_org_resp = request
-            .post("/v1/organizations")
+            .post("/v1/auth/organization/create")
             .add_header("x-forwarded-for", "10.30.2.3")
             .add_header(
                 axum::http::header::AUTHORIZATION,
@@ -55,7 +55,7 @@ async fn test_organization_full_lifecycle_and_members() {
 
         // 3. 获取当前活跃成员 (创建者自动为 owner)
         let active_mbr_resp = request
-            .get("/v1/organizations/current/members/me")
+            .get("/v1/auth/organization/get-active-member")
             .add_header("x-forwarded-for", "10.30.2.4")
             .add_header(
                 axum::http::header::AUTHORIZATION,
@@ -63,13 +63,13 @@ async fn test_organization_full_lifecycle_and_members() {
             )
             .await;
         assert_eq!(active_mbr_resp.status_code(), StatusCode::OK);
-        let active_mbr: ActiveMemberResource = serde_json::from_str(&active_mbr_resp.text()).unwrap();
+        let active_mbr: MemberResource = serde_json::from_str(&active_mbr_resp.text()).unwrap();
         assert_eq!(active_mbr.role, "owner");
         assert_eq!(active_mbr.organization_id, org.id);
 
         // 4. 更新组织资料
         let update_resp = request
-            .patch("/v1/organizations/current")
+            .post("/v1/auth/organization/update")
             .add_header("x-forwarded-for", "10.30.2.5")
             .add_header(
                 axum::http::header::AUTHORIZATION,
@@ -86,7 +86,7 @@ async fn test_organization_full_lifecycle_and_members() {
 
         // 5. 邀请 User B 加入组织
         let invite_resp = request
-            .post("/v1/organizations/invitations")
+            .post("/v1/auth/organization/invite-member")
             .add_header("x-forwarded-for", "10.30.2.6")
             .add_header(
                 axum::http::header::AUTHORIZATION,
@@ -105,7 +105,10 @@ async fn test_organization_full_lifecycle_and_members() {
 
         // 6. 获取组织详情与完整结构 (含挂起的邀请)
         let full_org_resp = request
-            .get(&format!("/v1/organizations/current?organizationId={}", org.id))
+            .get(&format!(
+                "/v1/auth/organization/get-full-organization?organizationId={}",
+                org.id
+            ))
             .add_header("x-forwarded-for", "10.30.2.7")
             .add_header(
                 axum::http::header::AUTHORIZATION,
@@ -119,7 +122,7 @@ async fn test_organization_full_lifecycle_and_members() {
 
         // 7. User B 接受邀请加入组织
         let accept_resp = request
-            .post("/v1/invitation-acceptances")
+            .post("/v1/auth/organization/accept-invitation")
             .add_header("x-forwarded-for", "10.30.2.8")
             .add_header(
                 axum::http::header::AUTHORIZATION,
@@ -136,7 +139,7 @@ async fn test_organization_full_lifecycle_and_members() {
 
         // 8. User B 设置当前活跃组织
         let set_act_resp = request
-            .patch("/v1/organizations/current/active")
+            .post("/v1/auth/organization/set-active")
             .add_header("x-forwarded-for", "10.30.2.9")
             .add_header(
                 axum::http::header::AUTHORIZATION,
@@ -150,7 +153,7 @@ async fn test_organization_full_lifecycle_and_members() {
 
         // 9. User A 修改 User B 的角色为 admin
         let update_role_resp = request
-            .patch("/v1/members")
+            .post("/v1/auth/organization/update-member-role")
             .add_header("x-forwarded-for", "10.30.2.10")
             .add_header(
                 axum::http::header::AUTHORIZATION,
@@ -168,7 +171,7 @@ async fn test_organization_full_lifecycle_and_members() {
 
         // 10. 列出用户所属组织列表
         let list_org_resp = request
-            .get("/v1/organizations")
+            .get("/v1/auth/organization/list")
             .add_header("x-forwarded-for", "10.30.2.11")
             .add_header(
                 axum::http::header::AUTHORIZATION,
@@ -182,23 +185,29 @@ async fn test_organization_full_lifecycle_and_members() {
 
         // 11. User B 主动退出组织
         let leave_resp = request
-            .delete(&format!("/v1/members/me?organizationId={}", org.id))
+            .post("/v1/auth/organization/leave")
             .add_header("x-forwarded-for", "10.30.2.12")
             .add_header(
                 axum::http::header::AUTHORIZATION,
                 format!("Bearer {}", member_auth.token),
             )
+            .json(&serde_json::json!({
+                "organizationId": org.id
+            }))
             .await;
         assert_eq!(leave_resp.status_code(), StatusCode::OK);
 
         // 12. User A 删除组织
         let del_org_resp = request
-            .delete(&format!("/v1/organizations/{}", org.id))
+            .post("/v1/auth/organization/delete")
             .add_header("x-forwarded-for", "10.30.2.13")
             .add_header(
                 axum::http::header::AUTHORIZATION,
                 format!("Bearer {}", owner_auth.token),
             )
+            .json(&serde_json::json!({
+                "organizationId": org.id
+            }))
             .await;
         assert_eq!(del_org_resp.status_code(), StatusCode::OK);
     })

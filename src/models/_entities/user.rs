@@ -7,23 +7,23 @@ use serde::{Deserialize, Serialize};
 #[sea_orm(table_name = "user")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
-    pub id: String,
+    pub id: Uuid,
+    #[sea_orm(column_type = "Text")]
     pub name: String,
+    #[sea_orm(column_type = "Text")]
     pub email: String,
     pub email_verified: bool,
+    #[sea_orm(column_type = "Text", nullable)]
     pub image: Option<String>,
+    #[sea_orm(column_type = "Text")]
     pub role: String,
-    pub status: String,
     pub banned: bool,
-    pub two_factor_enabled: bool,
-    pub username: Option<String>,
-    pub display_username: Option<String>,
-    pub phone_number: Option<String>,
-    pub phone_number_verified: bool,
-    pub is_anonymous: bool,
-    pub last_login_method: Option<String>,
+    #[sea_orm(column_type = "Text", nullable)]
     pub ban_reason: Option<String>,
     pub ban_expires: Option<DateTimeWithTimeZone>,
+    pub two_factor_enabled: bool,
+    #[sea_orm(column_type = "Text", nullable)]
+    pub last_login_method: Option<String>,
     pub last_login_at: Option<DateTimeWithTimeZone>,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,

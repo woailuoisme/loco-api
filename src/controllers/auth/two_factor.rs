@@ -1,35 +1,26 @@
-use axum::http::{HeaderMap, StatusCode, header::SET_COOKIE};
+use axum::http::{HeaderMap, StatusCode};
 use loco_rs::prelude::*;
 use secrecy::ExposeSecret;
 
 use crate::{
     common::consts::openapi::TAG_CREDENTIALS,
-    dtos::{
-        auth::*,
-        common::{ApiError, ValidJson, format_res},
-    },
+    controllers::extractors::{AuthSession, extract_optional_auth},
+    dtos::{auth::*, common::ValidJson},
     errors::AppResult,
-    services::VerificationService,
+    models::two_factor,
 };
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Cookie 与 Token 辅助函数
-// ─────────────────────────────────────────────────────────────────────────────
-
-use super::shared::*;
-
-// ──────────────────── Two-Factor (2FA) ────────────────────
+use super::cookie::*;
 
 /// 启用两步验证 (生成 TOTP Secret 与 10 组备用码)
 #[utoipa::path(
     post,
-    path = "/v1/users/me/two-factor",
+    path = "/v1/auth/two-factor/enable",
     summary = "开启两步验证",
-    description = "开启两步验证",
+    description = "开启两步验证（已激活时需先禁用）",
     request_body = TwoFactorPasswordRequest,
     responses(
-        (status = 200, description = "生成两步验证凭证成功", body = TwoFactorEnableResource),
-        (status = 401, description = "密码验证错误或未授权", body = ApiError)
+        (status = 200, description = "生成两步验证凭证成功", body = TwoFactorEnableResource)
     ),
     security(
         ("bearer_auth" = [])
@@ -41,23 +32,20 @@ pub async fn two_factor_enable(
     State(ctx): State<AppContext>,
     auth: AuthSession,
     ValidJson(params): ValidJson<TwoFactorPasswordRequest>,
-) -> AppResult<Response> {
-    let res = VerificationService::enable_two_factor(&ctx.db, &auth.user.id, params.password.expose_secret()).await?;
-    Ok(format_res::ok(res)?)
+) -> AppResult<Json<TwoFactorEnableResource>> {
+    let res = two_factor::Entity::initiate_totp(&ctx.db, auth.user.id, params.password.expose_secret()).await?;
+    Ok(Json(res))
 }
 
 /// 校验 TOTP 动态码 (支持已登录激活或未登录登录挑战)
 #[utoipa::path(
     post,
-    path = "/v1/totp-checks",
+    path = "/v1/auth/two-factor/verify-totp",
     summary = "校验动态口令",
-    description = "校验 TOTP 并签发会话",
+    description = "校验 TOTP 并激活绑定或签发会话",
     request_body = VerifyTotpRequest,
     responses(
-        (status = 200, description = "TOTP 校验成功", body = SignInResponse),
-        (status = 400, description = "验证码错误或 2FA 未初始化", body = ApiError),
-        (status = 401, description = "缺少认证会话或 Challenge 凭证", body = ApiError),
-        (status = 403, description = "连续错误次数过多导致锁定", body = ApiError)
+        (status = 200, description = "TOTP 校验成功", body = TwoFactorVerifyResponse)
     ),
     tag = TAG_CREDENTIALS
 )]
@@ -67,13 +55,18 @@ pub async fn two_factor_verify_totp(
     headers: HeaderMap,
     ValidJson(params): ValidJson<VerifyTotpRequest>,
 ) -> AppResult<Response> {
-    let (ip, ua) = extract_client_info(&headers);
-    let authed_user_id = extract_optional_auth(&ctx, &headers).await;
-    let challenge_token = extract_challenge_token_from_headers(&headers);
+    let is_prod = is_secure_cookie_env(&ctx);
+    if uses_challenge_cookie(&headers, is_prod) || uses_session_cookie(&headers, is_prod) {
+        verify_cookie_csrf(&ctx, &headers)?;
+    }
 
-    let res = VerificationService::verify_totp(
-        &ctx.db,
-        authed_user_id.as_deref(),
+    let (ip, ua) = extract_client_info(&ctx, &headers);
+    let authed_user_id = extract_optional_auth(&ctx, &headers).await;
+    let challenge_token = extract_challenge_token_from_headers(&headers, is_prod);
+
+    let res = two_factor::Entity::verify_totp_for_login_or_bind(
+        &ctx,
+        authed_user_id,
         challenge_token.as_deref(),
         &params.code,
         ip,
@@ -81,28 +74,28 @@ pub async fn two_factor_verify_totp(
     )
     .await?;
 
-    let mut resp_headers = HeaderMap::new();
-    if let Some(ref token) = res.token
-        && !token.is_empty()
-    {
-        resp_headers.insert(SET_COOKIE, build_session_cookie(token, SESSION_COOKIE_MAX_AGE_SECS));
+    if let Some(token) = res.token.clone() {
+        Ok(respond_with_session_and_clear(
+            &ctx,
+            StatusCode::OK,
+            &token,
+            CHALLENGE_COOKIE_SUFFIX,
+            res,
+        ))
+    } else {
+        Ok((StatusCode::OK, Json(res)).into_response())
     }
-
-    Ok((StatusCode::OK, resp_headers, Json(res)).into_response())
 }
 
 /// 校验备用恢复码
 #[utoipa::path(
     post,
-    path = "/v1/backup-code-checks",
+    path = "/v1/auth/two-factor/verify-backup-code",
     summary = "校验恢复码",
     description = "使用恢复码登录",
     request_body = VerifyBackupCodeRequest,
     responses(
-        (status = 200, description = "备用恢复码校验成功并登录", body = SignInResponse),
-        (status = 400, description = "恢复码错误或无效", body = ApiError),
-        (status = 401, description = "缺少 Challenge 凭证", body = ApiError),
-        (status = 403, description = "连续错误次数过多导致锁定", body = ApiError)
+        (status = 200, description = "备用恢复码校验成功并登录", body = TwoFactorVerifyResponse)
     ),
     tag = TAG_CREDENTIALS
 )]
@@ -112,13 +105,18 @@ pub async fn two_factor_verify_backup_code(
     headers: HeaderMap,
     ValidJson(params): ValidJson<VerifyBackupCodeRequest>,
 ) -> AppResult<Response> {
-    let (ip, ua) = extract_client_info(&headers);
-    let authed_user_id = extract_optional_auth(&ctx, &headers).await;
-    let challenge_token = extract_challenge_token_from_headers(&headers);
+    let is_prod = is_secure_cookie_env(&ctx);
+    if uses_challenge_cookie(&headers, is_prod) || uses_session_cookie(&headers, is_prod) {
+        verify_cookie_csrf(&ctx, &headers)?;
+    }
 
-    let res = VerificationService::verify_backup_code(
+    let (ip, ua) = extract_client_info(&ctx, &headers);
+    let authed_user_id = extract_optional_auth(&ctx, &headers).await;
+    let challenge_token = extract_challenge_token_from_headers(&headers, is_prod);
+
+    let res = two_factor::Entity::verify_backup_code_for_login(
         &ctx.db,
-        authed_user_id.as_deref(),
+        authed_user_id,
         challenge_token.as_deref(),
         &params.code,
         ip,
@@ -126,26 +124,28 @@ pub async fn two_factor_verify_backup_code(
     )
     .await?;
 
-    let mut resp_headers = HeaderMap::new();
-    if let Some(ref token) = res.token
-        && !token.is_empty()
-    {
-        resp_headers.insert(SET_COOKIE, build_session_cookie(token, SESSION_COOKIE_MAX_AGE_SECS));
+    if let Some(token) = res.token.clone() {
+        Ok(respond_with_session_and_clear(
+            &ctx,
+            StatusCode::OK,
+            &token,
+            CHALLENGE_COOKIE_SUFFIX,
+            res,
+        ))
+    } else {
+        Ok((StatusCode::OK, Json(res)).into_response())
     }
-
-    Ok((StatusCode::OK, resp_headers, Json(res)).into_response())
 }
 
 /// 禁用两步验证
 #[utoipa::path(
-    delete,
-    path = "/v1/users/me/two-factor",
+    post,
+    path = "/v1/auth/two-factor/disable",
     summary = "关闭两步验证",
     description = "关闭两步验证",
     request_body = TwoFactorPasswordRequest,
     responses(
-        (status = 200, description = "两步验证关闭成功", body = StatusResource),
-        (status = 401, description = "密码验证错误或未授权", body = ApiError)
+        (status = 200, description = "两步验证关闭成功", body = StatusResource)
     ),
     security(
         ("bearer_auth" = [])
@@ -157,21 +157,20 @@ pub async fn two_factor_disable(
     State(ctx): State<AppContext>,
     auth: AuthSession,
     ValidJson(params): ValidJson<TwoFactorPasswordRequest>,
-) -> AppResult<Response> {
-    let res = VerificationService::disable_two_factor(&ctx.db, &auth.user.id, params.password.expose_secret()).await?;
-    Ok(format_res::ok(res)?)
+) -> AppResult<Json<StatusResource>> {
+    two_factor::Entity::disable_for_user_with_password(&ctx.db, auth.user.id, params.password.expose_secret()).await?;
+    Ok(Json(StatusResource::ok()))
 }
 
 /// 重新生成 10 组备用恢复码
 #[utoipa::path(
     post,
-    path = "/v1/backup-codes",
+    path = "/v1/auth/two-factor/generate-backup-codes",
     summary = "重生成恢复码",
     description = "重生成恢复码",
     request_body = TwoFactorPasswordRequest,
     responses(
-        (status = 200, description = "新备用码生成成功", body = TwoFactorBackupCodesResource),
-        (status = 401, description = "密码验证错误或未授权", body = ApiError)
+        (status = 200, description = "新备用码生成成功", body = TwoFactorBackupCodesResource)
     ),
     security(
         ("bearer_auth" = [])
@@ -183,8 +182,12 @@ pub async fn two_factor_generate_backup_codes(
     State(ctx): State<AppContext>,
     auth: AuthSession,
     ValidJson(params): ValidJson<TwoFactorPasswordRequest>,
-) -> AppResult<Response> {
-    let res =
-        VerificationService::generate_backup_codes(&ctx.db, &auth.user.id, params.password.expose_secret()).await?;
-    Ok(format_res::ok(res)?)
+) -> AppResult<Json<TwoFactorBackupCodesResource>> {
+    let res = two_factor::Entity::regenerate_backup_codes_with_password(
+        &ctx.db,
+        auth.user.id,
+        params.password.expose_secret(),
+    )
+    .await?;
+    Ok(Json(res))
 }

@@ -25,3 +25,6 @@ target/
 
 storages
 storage
+
+.agents/skills
+.DS_Store

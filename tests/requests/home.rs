@@ -10,12 +10,12 @@ async fn can_get_home() {
         assert_eq!(res.status_code(), 200);
 
         let body: Value = serde_json::from_str(&res.text()).expect("Failed to parse JSON");
-        // 裸 HomeResource，无响应信封，仅包含 status: ok
+        // 裸 HomeResource，无响应信封
         assert_eq!(body["status"], "ok");
-        assert!(body.get("name").is_none());
-        assert!(body.get("version").is_none());
+        assert!(body["app"].is_string());
+        assert!(body["version"].is_string());
+        assert_eq!(body["docs"], "/docs");
         assert!(body.get("success").is_none());
-        assert!(body.get("docs").is_none());
     })
     .await;
 }
@@ -39,6 +39,20 @@ async fn cannot_get_non_existent_route_returns_json_404() {
 
         let api_body: Value = serde_json::from_str(&api_res.text()).expect("Failed to parse JSON");
         assert_eq!(api_body["code"], "NOT_FOUND");
+    })
+    .await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn can_get_favicon_with_cache_control() {
+    request::<App, _, _>(|request, _ctx| async move {
+        let res = request.get("/favicon.ico").await;
+        assert_eq!(res.status_code(), 204);
+        assert_eq!(
+            res.headers().get("cache-control").and_then(|v| v.to_str().ok()),
+            Some("public, max-age=86400, immutable")
+        );
     })
     .await;
 }

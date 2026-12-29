@@ -18,7 +18,7 @@ async fn test_two_factor_enable_and_totp_challenge() {
 
         // 1. 注册新用户
         let signup_res = request
-            .post("/v1/users")
+            .post("/v1/auth/sign-up/email")
             .add_header("x-forwarded-for", "10.20.1.1")
             .json(&serde_json::json!({
                 "email": email,
@@ -27,13 +27,13 @@ async fn test_two_factor_enable_and_totp_challenge() {
             }))
             .await;
         assert_eq!(signup_res.status_code(), StatusCode::CREATED);
-        let auth: AuthSessionResource = serde_json::from_str(&signup_res.text()).unwrap();
-        let user_id = auth.user.id.clone();
+        let auth: AuthResource = serde_json::from_str(&signup_res.text()).unwrap();
+        let user_id = Uuid::parse_str(&auth.user.id).unwrap();
         let token = auth.token.clone();
 
         // 2. 启用两步验证 (错误密码应返回 401)
         let enable_bad = request
-            .post("/v1/users/me/two-factor")
+            .post("/v1/auth/two-factor/enable")
             .add_header("x-forwarded-for", "10.20.1.2")
             .add_header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
             .json(&serde_json::json!({
@@ -44,7 +44,7 @@ async fn test_two_factor_enable_and_totp_challenge() {
 
         // 正确密码启用 2FA
         let enable_res = request
-            .post("/v1/users/me/two-factor")
+            .post("/v1/auth/two-factor/enable")
             .add_header("x-forwarded-for", "10.20.1.3")
             .add_header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
             .json(&serde_json::json!({
@@ -57,7 +57,7 @@ async fn test_two_factor_enable_and_totp_challenge() {
         assert_eq!(enable_data.backup_codes.len(), 10);
 
         // 3. 从两步验证表提取 Secret 并生成有效 TOTP
-        let tf_record = two_factor::Entity::find_by_user_id(&ctx.db, &user_id)
+        let tf_record = two_factor::Entity::find_by_user_id(&ctx.db, user_id)
             .await
             .unwrap()
             .expect("2FA pending record must exist");
@@ -75,7 +75,7 @@ async fn test_two_factor_enable_and_totp_challenge() {
 
         // 4. 首次确认绑定 TOTP
         let confirm_res = request
-            .post("/v1/totp-checks")
+            .post("/v1/auth/two-factor/verify-totp")
             .add_header("x-forwarded-for", "10.20.1.4")
             .add_header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
             .json(&serde_json::json!({
@@ -85,12 +85,12 @@ async fn test_two_factor_enable_and_totp_challenge() {
         assert_eq!(confirm_res.status_code(), StatusCode::OK);
 
         // 检查数据库用户状态已开启 2FA
-        let u = user::Entity::find_by_id(&ctx.db, &user_id).await.unwrap().unwrap();
+        let u = user::Entity::find_by_id(&ctx.db, user_id).await.unwrap().unwrap();
         assert!(u.two_factor_enabled);
 
         // 5. 再次通过邮箱密码登录 -> 触发 2FA Challenge 拦截
         let login_2fa = request
-            .post("/v1/sessions/email")
+            .post("/v1/auth/sign-in/email")
             .add_header("x-forwarded-for", "10.20.1.5")
             .json(&serde_json::json!({
                 "email": email,
@@ -116,7 +116,7 @@ async fn test_two_factor_enable_and_totp_challenge() {
 
         // 6. 无凭据调用 verify-totp -> 401
         let no_auth_res = request
-            .post("/v1/totp-checks")
+            .post("/v1/auth/two-factor/verify-totp")
             .add_header("x-forwarded-for", "10.20.1.6")
             .json(&serde_json::json!({
                 "code": "123456"
@@ -127,7 +127,7 @@ async fn test_two_factor_enable_and_totp_challenge() {
         // 7. 使用 Challenge Cookie + 有有效 TOTP 完成登录挑战
         let totp_challenge_code = totp.generate_current().to_string();
         let challenge_verify = request
-            .post("/v1/totp-checks")
+            .post("/v1/auth/two-factor/verify-totp")
             .add_header("x-forwarded-for", "10.20.1.7")
             .add_header(
                 axum::http::header::COOKIE,
@@ -156,7 +156,7 @@ async fn test_two_factor_backup_code_and_disable() {
 
         // 1. 注册并启用 2FA
         let signup_res = request
-            .post("/v1/users")
+            .post("/v1/auth/sign-up/email")
             .add_header("x-forwarded-for", "10.20.2.1")
             .json(&serde_json::json!({
                 "email": email,
@@ -165,12 +165,12 @@ async fn test_two_factor_backup_code_and_disable() {
             }))
             .await;
         assert_eq!(signup_res.status_code(), StatusCode::CREATED);
-        let auth: AuthSessionResource = serde_json::from_str(&signup_res.text()).unwrap();
-        let user_id = auth.user.id.clone();
+        let auth: AuthResource = serde_json::from_str(&signup_res.text()).unwrap();
+        let user_id = Uuid::parse_str(&auth.user.id).unwrap();
         let token = auth.token.clone();
 
         let enable_res = request
-            .post("/v1/users/me/two-factor")
+            .post("/v1/auth/two-factor/enable")
             .add_header("x-forwarded-for", "10.20.2.2")
             .add_header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
             .json(&serde_json::json!({
@@ -182,7 +182,7 @@ async fn test_two_factor_backup_code_and_disable() {
         let backup_code = enable_data.backup_codes[0].clone();
 
         // 绑定 TOTP 激活
-        let tf_record = two_factor::Entity::find_by_user_id(&ctx.db, &user_id)
+        let tf_record = two_factor::Entity::find_by_user_id(&ctx.db, user_id)
             .await
             .unwrap()
             .expect("2FA pending record must exist");
@@ -199,7 +199,7 @@ async fn test_two_factor_backup_code_and_disable() {
         let valid_code = totp.generate_current().to_string();
 
         let confirm_res = request
-            .post("/v1/totp-checks")
+            .post("/v1/auth/two-factor/verify-totp")
             .add_header("x-forwarded-for", "10.20.2.3")
             .add_header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
             .json(&serde_json::json!({
@@ -210,7 +210,7 @@ async fn test_two_factor_backup_code_and_disable() {
 
         // 2. 登录获取 Challenge
         let login_2fa = request
-            .post("/v1/sessions/email")
+            .post("/v1/auth/sign-in/email")
             .add_header("x-forwarded-for", "10.20.2.4")
             .json(&serde_json::json!({
                 "email": email,
@@ -228,9 +228,27 @@ async fn test_two_factor_backup_code_and_disable() {
             .find_map(|p| p.trim().strip_prefix("better-auth.challenge="))
             .unwrap();
 
-        // 3. 校验备用码登录
+        // 3. 回归测试：再调用 enable 不得覆盖已激活配置（返回 409 防自锁定）
+        let re_enable = request
+            .post("/v1/auth/two-factor/enable")
+            .add_header("x-forwarded-for", "10.20.2.9")
+            .add_header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+            .json(&serde_json::json!({ "password": password }))
+            .await;
+        assert_eq!(re_enable.status_code(), StatusCode::CONFLICT);
+
+        // 4. 回归测试：无效 Challenge 提交有效备用码必须返回 401 且不得烧毁该备用码
+        let bad_challenge = request
+            .post("/v1/auth/two-factor/verify-backup-code")
+            .add_header("x-forwarded-for", "10.20.2.10")
+            .add_header(axum::http::header::COOKIE, "better-auth.challenge=invalid_challenge")
+            .json(&serde_json::json!({ "code": backup_code }))
+            .await;
+        assert_eq!(bad_challenge.status_code(), StatusCode::UNAUTHORIZED);
+
+        // 5. 校验备用码登录（此前未被烧毁，仍可正常通过）
         let backup_verify = request
-            .post("/v1/backup-code-checks")
+            .post("/v1/auth/two-factor/verify-backup-code")
             .add_header("x-forwarded-for", "10.20.2.5")
             .add_header(
                 axum::http::header::COOKIE,
@@ -246,7 +264,7 @@ async fn test_two_factor_backup_code_and_disable() {
 
         // 4. 重新生成备用恢复码
         let gen_codes = request
-            .post("/v1/backup-codes")
+            .post("/v1/auth/two-factor/generate-backup-codes")
             .add_header("x-forwarded-for", "10.20.2.6")
             .add_header(axum::http::header::AUTHORIZATION, format!("Bearer {logged_in_token}"))
             .json(&serde_json::json!({
@@ -259,7 +277,7 @@ async fn test_two_factor_backup_code_and_disable() {
 
         // 5. 禁用两步验证
         let disable_res = request
-            .delete("/v1/users/me/two-factor")
+            .post("/v1/auth/two-factor/disable")
             .add_header("x-forwarded-for", "10.20.2.7")
             .add_header(axum::http::header::AUTHORIZATION, format!("Bearer {logged_in_token}"))
             .json(&serde_json::json!({
@@ -270,7 +288,7 @@ async fn test_two_factor_backup_code_and_disable() {
 
         // 6. 再次以邮箱密码登录 -> 不再拦截 2FA，直接返回 AuthResource
         let normal_login = request
-            .post("/v1/sessions/email")
+            .post("/v1/auth/sign-in/email")
             .add_header("x-forwarded-for", "10.20.2.8")
             .json(&serde_json::json!({
                 "email": email,

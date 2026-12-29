@@ -3,7 +3,6 @@ rust_i18n::i18n!("locales");
 pub mod app;
 pub mod common;
 pub mod controllers;
-pub mod data;
 pub mod dtos;
 pub mod errors;
 pub mod exports;

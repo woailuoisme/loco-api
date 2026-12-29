@@ -6,29 +6,48 @@ use axum::http::StatusCode;
 use loco_rs::prelude::*;
 
 use crate::{
-    common::consts::openapi::TAG_ADMIN,
-    common::excel::ExcelResponse,
-    dtos::common::format_res,
+    common::{consts::openapi::TAG_ADMIN, excel::ExcelResponse},
+    controllers::extractors::AdminUser,
     dtos::{
-        admin::{AdminCreateUserRequest, AdminListUsersQuery, AdminUpdateUserRequest, AdminUserResource},
-        auth::{AdminBanUserRequest, AdminUnbanUserRequest},
-        common::{AdminUser, ValidJson},
+        admin::{
+            AdminBanUserRequest, AdminCreateUserRequest, AdminListUsersQuery, AdminUpdateUserRequest,
+            AdminUserResource, IncludeDeletedQuery, NullableString, UserImportSummary,
+        },
+        common::{PaginatedResource, ValidJson, ValidQuery},
     },
-    errors::AppResult,
-    services::{AdminUserService, AuthAdminService},
+    errors::{AppError, AppResult},
+    models::user::{AdminUserQueryParams, Entity as UserEntity},
+    services::admin::user as admin_user_service,
 };
+
+async fn read_uploaded_file_bytes(multipart: &mut Multipart, field_name: &str) -> AppResult<bytes::Bytes> {
+    while let Some(mut field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::bad_request(format!("Failed to parse upload form: {e}")))?
+    {
+        if field.name() == Some(field_name) {
+            let data = crate::common::utils::upload::UploadUtil::read_field_bounded(
+                &mut field,
+                crate::common::consts::storage::DEFAULT_MAX_FILE_SIZE,
+            )
+            .await
+            .map_err(|e| AppError::bad_request(format!("Failed to read uploaded file: {e}")))?;
+            return Ok(bytes::Bytes::from(data));
+        }
+    }
+    Err(AppError::bad_request(format!("Missing '{field_name}' field")))
+}
 
 /// 分页检索用户列表
 #[utoipa::path(
     get,
     path = "/v1/admin/users",
     summary = "分页检索用户",
-    description = "支持关键词搜索、角色 / 状态 / 封禁过滤与排序",
+    description = "分页检索用户列表",
     params(AdminListUsersQuery),
     responses(
-        (status = 200, description = "查询成功"),
-        (status = 401, description = "未授权"),
-        (status = 403, description = "需要管理员权限")
+        (status = 200, description = "查询成功", body = PaginatedResource<AdminUserResource>)
     ),
     security(("bearer_auth" = [])),
     tag = TAG_ADMIN
@@ -37,10 +56,27 @@ use crate::{
 pub async fn list(
     State(ctx): State<AppContext>,
     _admin: AdminUser,
-    Query(query): Query<AdminListUsersQuery>,
-) -> AppResult<Response> {
-    let res = AdminUserService::list(&ctx.db, &query).await?;
-    Ok(format_res::ok(res)?)
+    ValidQuery(query): ValidQuery<AdminListUsersQuery>,
+) -> AppResult<Json<PaginatedResource<AdminUserResource>>> {
+    let pagination = query.pagination();
+    let role = query.role.map(|r| r.as_str().to_string());
+    let params = AdminUserQueryParams {
+        page_size: pagination.page_size(),
+        offset: pagination.offset(),
+        search: query.search.as_deref(),
+        role: role.as_deref(),
+        banned: query.banned,
+        sort_by: query.sort_by.as_deref(),
+        include_deleted: query.include_deleted,
+    };
+    let (users, total) = UserEntity::find_all_admin_paginated(&ctx.db, &params).await?;
+    let items: Vec<AdminUserResource> = users.into_iter().map(AdminUserResource::from).collect();
+    Ok(Json(PaginatedResource::new(
+        items,
+        total,
+        pagination.page(),
+        pagination.page_size(),
+    )))
 }
 
 /// 查询用户详情
@@ -48,14 +84,13 @@ pub async fn list(
     get,
     path = "/v1/admin/users/{id}",
     summary = "用户详情",
-    description = "includeDeleted=true 时可查看已注销用户",
+    description = "查询指定用户详情",
     params(
         ("id" = String, Path, description = "用户 ID"),
-        ("includeDeleted" = Option<bool>, Query, description = "是否包含已注销用户")
+        IncludeDeletedQuery
     ),
     responses(
-        (status = 200, description = "查询成功", body = AdminUserResource),
-        (status = 404, description = "用户不存在")
+        (status = 200, description = "查询成功", body = AdminUserResource)
     ),
     security(("bearer_auth" = [])),
     tag = TAG_ADMIN
@@ -65,19 +100,16 @@ pub async fn get_one(
     State(ctx): State<AppContext>,
     _admin: AdminUser,
     Path(id): Path<String>,
-    Query(query): Query<IncludeDeletedQuery>,
-) -> AppResult<Response> {
-    let res = AdminUserService::get_one(&ctx.db, &id, query.include_deleted).await?;
-    Ok(format_res::ok(res)?)
-}
-
-/// 查询串：是否包含已注销用户
-#[derive(Debug, Clone, serde::Deserialize, utoipa::IntoParams)]
-#[serde(rename_all = "camelCase")]
-pub struct IncludeDeletedQuery {
-    /// 是否包含已注销用户，默认 false
-    #[serde(default)]
-    pub include_deleted: bool,
+    ValidQuery(query): ValidQuery<IncludeDeletedQuery>,
+) -> AppResult<Json<AdminUserResource>> {
+    let user_id = AppError::parse_uuid(&id, "id")?;
+    let found = if query.include_deleted {
+        UserEntity::find_by_id_with_deleted(&ctx.db, user_id).await?
+    } else {
+        UserEntity::find_by_id(&ctx.db, user_id).await?
+    };
+    let user = found.ok_or_else(|| AppError::not_found("User not found"))?;
+    Ok(Json(AdminUserResource::from(user)))
 }
 
 /// 创建用户
@@ -85,12 +117,10 @@ pub struct IncludeDeletedQuery {
     post,
     path = "/v1/admin/users",
     summary = "创建用户",
-    description = "创建无密码用户，本人需经忘记密码或 Magic Link 首次登录",
+    description = "管理员创建用户",
     request_body = AdminCreateUserRequest,
     responses(
-        (status = 201, description = "创建成功", body = AdminUserResource),
-        (status = 409, description = "邮箱 / 用户名 / 手机号已被占用"),
-        (status = 422, description = "参数校验失败")
+        (status = 201, description = "创建成功", body = AdminUserResource)
     ),
     security(("bearer_auth" = [])),
     tag = TAG_ADMIN
@@ -100,9 +130,10 @@ pub async fn create(
     State(ctx): State<AppContext>,
     _admin: AdminUser,
     ValidJson(params): ValidJson<AdminCreateUserRequest>,
-) -> AppResult<Response> {
-    let res = AdminUserService::create(&ctx.db, &params).await?;
-    Ok(format_res::created(res)?)
+) -> AppResult<(StatusCode, Json<AdminUserResource>)> {
+    let created =
+        UserEntity::admin_create_user(&ctx.db, &params.email, &params.name, params.role, params.image, false).await?;
+    Ok((StatusCode::CREATED, Json(AdminUserResource::from(created))))
 }
 
 /// 局部更新用户
@@ -110,13 +141,11 @@ pub async fn create(
     patch,
     path = "/v1/admin/users/{id}",
     summary = "更新用户",
-    description = "局部更新；字段缺省保持原值，显式 null 置空",
+    description = "局部更新用户信息",
     params(("id" = String, Path, description = "用户 ID")),
     request_body = AdminUpdateUserRequest,
     responses(
-        (status = 200, description = "更新成功", body = AdminUserResource),
-        (status = 404, description = "用户不存在"),
-        (status = 409, description = "用户名已被占用")
+        (status = 200, description = "更新成功", body = AdminUserResource)
     ),
     security(("bearer_auth" = [])),
     tag = TAG_ADMIN
@@ -124,12 +153,28 @@ pub async fn create(
 #[debug_handler]
 pub async fn update(
     State(ctx): State<AppContext>,
-    _admin: AdminUser,
+    admin: AdminUser,
     Path(id): Path<String>,
     ValidJson(params): ValidJson<AdminUpdateUserRequest>,
-) -> AppResult<Response> {
-    let res = AdminUserService::update(&ctx.db, &id, &params).await?;
-    Ok(format_res::ok(res)?)
+) -> AppResult<Json<AdminUserResource>> {
+    let user_id = AppError::parse_uuid(&id, "id")?;
+    let mut target = UserEntity::find_by_id(&ctx.db, user_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("User not found"))?;
+
+    if let Some(role) = params.role {
+        target = UserEntity::admin_set_role(&ctx.db, admin.0.id, user_id, role).await?;
+    }
+
+    let image_patch = params.image.map(NullableString::into_option);
+    let updated = if params.name.is_some() || image_patch.is_some() || params.email_verified.is_some() {
+        target
+            .update_profile(&ctx.db, params.name, None, image_patch, params.email_verified)
+            .await?
+    } else {
+        target
+    };
+    Ok(Json(AdminUserResource::from(updated)))
 }
 
 /// 注销用户 (软删除)
@@ -137,12 +182,10 @@ pub async fn update(
     delete,
     path = "/v1/admin/users/{id}",
     summary = "注销用户",
-    description = "软删并撤销全部会话；数据保留，邮箱 / 用户名 / 手机号随即释放",
+    description = "软删用户并撤销全部凭据与会话",
     params(("id" = String, Path, description = "用户 ID")),
     responses(
-        (status = 204, description = "注销成功"),
-        (status = 400, description = "不能注销自己"),
-        (status = 404, description = "用户不存在")
+        (status = 204, description = "注销成功")
     ),
     security(("bearer_auth" = [])),
     tag = TAG_ADMIN
@@ -152,9 +195,10 @@ pub async fn soft_delete(
     State(ctx): State<AppContext>,
     admin: AdminUser,
     Path(id): Path<String>,
-) -> AppResult<Response> {
-    AdminUserService::soft_delete(&ctx.db, &admin.0.id, &id).await?;
-    Ok(StatusCode::NO_CONTENT.into_response())
+) -> AppResult<StatusCode> {
+    let user_id = AppError::parse_uuid(&id, "id")?;
+    UserEntity::admin_soft_delete_with_cleanup(&ctx.db, admin.0.id, user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// 封禁用户
@@ -162,13 +206,11 @@ pub async fn soft_delete(
     post,
     path = "/v1/admin/users/{id}/bans",
     summary = "封禁用户",
-    description = "封禁并立即撤销该用户全部活跃会话",
+    description = "封禁用户并撤销其会话",
     params(("id" = String, Path, description = "用户 ID")),
-    request_body = crate::dtos::admin::AdminBanUserRequest,
+    request_body = AdminBanUserRequest,
     responses(
-        (status = 200, description = "封禁成功", body = AdminUserResource),
-        (status = 400, description = "不能封禁自己"),
-        (status = 404, description = "用户不存在")
+        (status = 200, description = "封禁成功", body = AdminUserResource)
     ),
     security(("bearer_auth" = [])),
     tag = TAG_ADMIN
@@ -178,18 +220,18 @@ pub async fn ban(
     State(ctx): State<AppContext>,
     admin: AdminUser,
     Path(id): Path<String>,
-    ValidJson(body): ValidJson<crate::dtos::admin::AdminBanUserRequest>,
-) -> AppResult<Response> {
-    let params = AdminBanUserRequest {
-        user_id: id,
-        ban_reason: body.ban_reason,
-        ban_expires_in: body.ban_expires_in,
-    };
-    // 复用认证域的实现执行封禁 (含撤会话)，随后按管理端完整投影重新读取，
-    // 保证与 GET /v1/admin/users/{id} 的响应结构一致。
-    let banned = AuthAdminService::admin_ban_user(&ctx.db, &admin.0, &params).await?;
-    let res = AdminUserService::get_one(&ctx.db, &banned.id, false).await?;
-    Ok(format_res::ok(res)?)
+    ValidJson(body): ValidJson<AdminBanUserRequest>,
+) -> AppResult<Json<AdminUserResource>> {
+    let target_id = AppError::parse_uuid(&id, "id")?;
+    let banned = UserEntity::admin_ban_user(
+        &ctx.db,
+        admin.0.id,
+        target_id,
+        body.ban_reason.as_deref(),
+        body.ban_expires_in,
+    )
+    .await?;
+    Ok(Json(AdminUserResource::from(banned)))
 }
 
 /// 解封用户
@@ -197,21 +239,26 @@ pub async fn ban(
     delete,
     path = "/v1/admin/users/{id}/bans",
     summary = "解封用户",
-    description = "清除用户的封禁状态与到期时间",
+    description = "解除用户封禁状态",
     params(("id" = String, Path, description = "用户 ID")),
     responses(
-        (status = 200, description = "解封成功", body = AdminUserResource),
-        (status = 404, description = "用户不存在")
+        (status = 200, description = "解封成功", body = AdminUserResource)
     ),
     security(("bearer_auth" = [])),
     tag = TAG_ADMIN
 )]
 #[debug_handler]
-pub async fn unban(State(ctx): State<AppContext>, admin: AdminUser, Path(id): Path<String>) -> AppResult<Response> {
-    let params = AdminUnbanUserRequest { user_id: id };
-    let unbanned = AuthAdminService::admin_unban_user(&ctx.db, &admin.0, &params).await?;
-    let res = AdminUserService::get_one(&ctx.db, &unbanned.id, false).await?;
-    Ok(format_res::ok(res)?)
+pub async fn unban(
+    State(ctx): State<AppContext>,
+    _admin: AdminUser,
+    Path(id): Path<String>,
+) -> AppResult<Json<AdminUserResource>> {
+    let target_id = AppError::parse_uuid(&id, "id")?;
+    let target = UserEntity::find_by_id(&ctx.db, target_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("User not found"))?;
+    let unbanned = target.set_banned(&ctx.db, false, None, None).await?;
+    Ok(Json(AdminUserResource::from(unbanned)))
 }
 
 /// 导出用户列表为 Excel
@@ -219,12 +266,10 @@ pub async fn unban(State(ctx): State<AppContext>, admin: AdminUser, Path(id): Pa
     get,
     path = "/v1/admin/users/export",
     summary = "导出用户",
-    description = "流式导出为 xlsx，支持海量数据自动分 Sheet",
+    description = "导出用户列表为 xlsx",
     params(AdminListUsersQuery),
     responses(
-        (status = 200, description = "导出成功 (xlsx 文件流)"),
-        (status = 401, description = "未授权"),
-        (status = 403, description = "需要管理员权限")
+        (status = 200, description = "导出成功", content_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     ),
     security(("bearer_auth" = [])),
     tag = TAG_ADMIN
@@ -233,15 +278,14 @@ pub async fn unban(State(ctx): State<AppContext>, admin: AdminUser, Path(id): Pa
 pub async fn export(
     State(ctx): State<AppContext>,
     _admin: AdminUser,
-    Query(query): Query<AdminListUsersQuery>,
+    ValidQuery(query): ValidQuery<AdminListUsersQuery>,
 ) -> AppResult<ExcelResponse> {
-    let (path, rows) = AdminUserService::export_excel(&ctx.db, &query).await?;
-    tracing::info!(rows, path = %path.display(), "管理端导出用户 Excel");
+    let (path, rows) = admin_user_service::export_excel(&ctx.db, &query).await?;
+    tracing::info!(rows, "管理端导出用户 Excel");
     let filename = format!("users-{}.xlsx", chrono::Utc::now().format("%Y%m%d-%H%M%S"));
-    // 异步流式回传临时文件；文件由进程退出或系统临时目录策略回收
-    let resp = ExcelResponse::download_file_async(&path, filename)
+    let resp = ExcelResponse::download_temp_file_async(&path, filename)
         .await
-        .map_err(|e| crate::errors::AppError::internal(format!("打开导出临时文件失败: {e}")))?;
+        .map_err(|e| AppError::internal(format!("Failed to open exported temp file: {e}")))?;
     Ok(resp)
 }
 
@@ -250,33 +294,21 @@ pub async fn export(
     post,
     path = "/v1/admin/users/import",
     summary = "导入用户",
-    description = "multipart 上传 xlsx；仅创建，邮箱已存在等冲突计入失败行",
+    description = "上传 xlsx 批量导入用户（multipart/form-data，字段名 file）",
+    request_body(content_type = "multipart/form-data", description = "包含 xlsx 文件的 file 表单字段"),
     responses(
-        (status = 200, description = "导入完成", body = crate::dtos::admin::UserImportSummary),
-        (status = 400, description = "文件缺失或格式错误")
+        (status = 200, description = "导入完成", body = UserImportSummary)
     ),
     security(("bearer_auth" = [])),
     tag = TAG_ADMIN
 )]
 #[debug_handler]
-pub async fn import(State(ctx): State<AppContext>, _admin: AdminUser, mut multipart: Multipart) -> AppResult<Response> {
-    let mut file_bytes: Option<bytes::Bytes> = None;
-    while let Some(field) = multipart
-        .next_field()
-        .await
-        .map_err(|e| crate::errors::AppError::bad_request(format!("解析上传表单失败: {e}")))?
-    {
-        if field.name() == Some("file") {
-            let data = field
-                .bytes()
-                .await
-                .map_err(|e| crate::errors::AppError::bad_request(format!("读取文件失败: {e}")))?;
-            file_bytes = Some(data);
-            break;
-        }
-    }
-
-    let bytes = file_bytes.ok_or_else(|| crate::errors::AppError::bad_request("缺少 file 字段"))?;
-    let summary = AdminUserService::import_excel(&ctx.db, bytes).await?;
-    Ok(format_res::ok(summary)?)
+pub async fn import(
+    State(ctx): State<AppContext>,
+    _admin: AdminUser,
+    mut multipart: Multipart,
+) -> AppResult<Json<UserImportSummary>> {
+    let bytes = read_uploaded_file_bytes(&mut multipart, "file").await?;
+    let summary = admin_user_service::import_excel(&ctx.db, bytes).await?;
+    Ok(Json(summary))
 }

@@ -14,18 +14,24 @@ use crate::common::telemetry::{config::OtelConfig, resource};
 pub fn init_tracer_provider(
     config: &OtelConfig,
 ) -> Result<(SdkTracerProvider, Tracer), Box<dyn std::error::Error + Send + Sync>> {
+    let endpoint = config.signal_endpoint("/v1/traces");
     let exporter = SpanExporter::builder()
         .with_http()
-        .with_endpoint(&config.endpoint)
+        .with_endpoint(endpoint)
         .with_timeout(Duration::from_secs(config.export_timeout_secs))
         .build()?;
 
-    let sampler = if config.sample_ratio >= 1.0 {
+    let ratio = if config.sample_ratio.is_finite() {
+        config.sample_ratio
+    } else {
+        1.0
+    };
+    let sampler = if ratio >= 1.0 {
         Sampler::AlwaysOn
-    } else if config.sample_ratio <= 0.0 {
+    } else if ratio <= 0.0 {
         Sampler::AlwaysOff
     } else {
-        Sampler::ParentBased(Box::new(Sampler::TraceIdRatioBased(config.sample_ratio)))
+        Sampler::ParentBased(Box::new(Sampler::TraceIdRatioBased(ratio)))
     };
 
     let resource = resource::build_resource(config);

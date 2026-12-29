@@ -7,5 +7,3 @@
 //! 底层读写引擎见 [`crate::common::excel`]。
 
 pub mod user;
-
-pub use user::USER_EXPORT_HEADINGS;

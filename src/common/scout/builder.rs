@@ -1,19 +1,23 @@
 //! # 全文检索 Fluent 查询构造器 (ScoutBuilder & ScoutQuery & SearchResult)
 
-use super::{config::MeilisearchConfig, engines::meilisearch::MeilisearchEngine, traits::Engine};
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use loco_rs::prelude::*;
-use sea_orm::{ColumnTrait, EntityTrait};
+use sea_orm::{ColumnTrait, EntityTrait, Iterable, PrimaryKeyToColumn, QueryFilter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use super::{config::MeilisearchConfig, engines::meilisearch::MeilisearchEngine, traits::Engine};
 
 /// Meilisearch 检索请求参数包 (ScoutQuery)
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScoutQuery {
     /// 全文搜索关键字
     pub q: String,
-    /// 过滤条件表达式 (例如: `status = 'published' AND age > 18`)
+    /// 过滤条件表达式
     pub filter: Option<String>,
-    /// 排序条件数组 (例如: `["created_at:desc"]`)
+    /// 排序条件数组
     pub sort: Vec<String>,
     /// 返回结果限制数量
     pub limit: Option<usize>,
@@ -41,19 +45,21 @@ pub struct SearchResult {
 }
 
 impl SearchResult {
-    /// 从命中的文档列表中提取主键 ID 数组 (自动转换并提取 `id` 字段)
-    pub fn extract_ids(&self) -> Vec<i64> {
+    /// 从命中的文档列表中提取主键字符串列表（同时兼容 `Uuid` 与整数 ID）
+    #[must_use]
+    pub fn extract_ids(&self) -> Vec<String> {
         self.hits
             .iter()
-            .filter_map(|hit| {
-                let id_val = hit.get("id")?;
-                id_val.as_i64().or_else(|| id_val.as_str()?.parse().ok())
+            .filter_map(|hit| match hit.get("id")? {
+                Value::String(s) if !s.is_empty() => Some(s.clone()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
             })
             .collect()
     }
 }
 
-/// 仿 Laravel `Scout` Fluent 检索构造器 (ScoutBuilder)
+/// Scout Fluent 检索构造器 (ScoutBuilder)
 pub struct ScoutBuilder<'a> {
     ctx: &'a AppContext,
     index_name: String,
@@ -70,60 +76,61 @@ impl<'a> ScoutBuilder<'a> {
         }
     }
 
-    /// 设置全文搜索关键词 (Query Text)
     pub fn query(mut self, q: impl Into<String>) -> Self {
         self.query.q = q.into();
         self
     }
 
-    /// 设置检索过滤表达式 (Filter)
     pub fn filter(mut self, filter: impl Into<String>) -> Self {
         self.query.filter = Some(filter.into());
         self
     }
 
-    /// 设置排序数组 (Sort)
     pub fn sort(mut self, sort: &[&str]) -> Self {
         self.query.sort = sort.iter().map(ToString::to_string).collect();
         self
     }
 
-    /// 设置检索限制数量 (Limit)
     pub fn limit(mut self, limit: usize) -> Self {
         self.query.limit = Some(limit);
         self
     }
 
-    /// 设置分页偏移量 (Offset)
     pub fn offset(mut self, offset: usize) -> Self {
         self.query.offset = Some(offset);
         self
     }
 
-    /// 快捷设置第 N 页与每页条数 (1-indexed page)
     pub fn paginate(mut self, page: usize, per_page: usize) -> Self {
         let p = page.max(1);
-        self.query.limit = Some(per_page);
-        self.query.offset = Some((p - 1) * per_page);
+        let size = per_page.max(1);
+        self.query.limit = Some(size);
+        self.query.offset = Some(p.saturating_sub(1).saturating_mul(size));
         self
     }
 
-    /// 执行检索并获取 Meilisearch 的原始响应 JSON 数据包
-    pub async fn get_raw(&self) -> Result<SearchResult> {
+    /// 获取引擎实例（优先复用 `shared_store` 中预建的 `Arc<MeilisearchEngine>`）
+    fn resolve_engine(&self) -> Result<Arc<MeilisearchEngine>> {
+        if let Some(engine) = self.ctx.shared_store.get::<Arc<MeilisearchEngine>>() {
+            return Ok(engine);
+        }
         let config =
             MeilisearchConfig::from_ctx(self.ctx).ok_or_else(|| Error::string("Meilisearch config is not set"))?;
+        Ok(Arc::new(MeilisearchEngine::new(config)?))
+    }
 
-        let engine = MeilisearchEngine::new(config)?;
+    /// 执行检索并获取原始响应 JSON
+    pub async fn get_raw(&self) -> Result<SearchResult> {
+        let engine = self.resolve_engine()?;
         engine.search(&self.index_name, &self.query).await
     }
 
-    /// 执行检索并仅提取主键 ID 列表
-    pub async fn get_ids(&self) -> Result<Vec<i64>> {
-        let raw = self.get_raw().await?;
-        Ok(raw.extract_ids())
+    /// 执行检索并提取字符串主键列表（兼容 `Uuid` / 整数 ID）
+    pub async fn get_ids(&self) -> Result<Vec<String>> {
+        Ok(self.get_raw().await?.extract_ids())
     }
 
-    /// 执行检索，并反查 SeaORM 数据库还原实体列表（保持 Meilisearch 相关度 Hit 排序）
+    /// 执行检索并反查数据库还原实体列表（保持相关度排序，拒绝无主键全表扫描）
     pub async fn get_models<E>(&self, db: &DatabaseConnection) -> Result<Vec<E::Model>>
     where
         E: EntityTrait,
@@ -134,32 +141,41 @@ impl<'a> ScoutBuilder<'a> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
+        let primary_key = E::PrimaryKey::iter()
+            .next()
+            .ok_or_else(|| Error::string("Entity has no primary key column"))?;
+        let col = primary_key.into_column();
 
-        use sea_orm::{Iterable, PrimaryKeyToColumn, QueryFilter};
-        let mut query = E::find();
-
-        if let Some(primary_key) = E::PrimaryKey::iter().next() {
-            let col = primary_key.into_column();
-            query = query.filter(col.is_in(ids.clone()));
-        }
+        // 若主键为 UUID 则按 UUID 过滤，否则尝试按 i64 过滤
+        let uuid_ids: Vec<uuid::Uuid> = ids.iter().filter_map(|s| uuid::Uuid::parse_str(s).ok()).collect();
+        let query = if uuid_ids.len() == ids.len() {
+            E::find().filter(col.is_in(uuid_ids))
+        } else {
+            let int_ids: Vec<i64> = ids.iter().filter_map(|s| s.parse::<i64>().ok()).collect();
+            if int_ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            E::find().filter(col.is_in(int_ids))
+        };
 
         let models = query
             .all(db)
             .await
             .map_err(|e| Error::string(&format!("Database query failed: {e}")))?;
 
-        // 建立 ID -> Model 映射表，保持 Meilisearch 命中得分与排序关系
-        let mut model_map: std::collections::HashMap<i64, E::Model> = models
+        let mut model_map: HashMap<String, E::Model> = models
             .into_iter()
             .filter_map(|m| {
                 let val = serde_json::to_value(&m).ok()?;
-                let id = val.get("id")?.as_i64()?;
-                Some((id, m))
+                let id_str = match val.get("id")? {
+                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    _ => return None,
+                };
+                Some((id_str, m))
             })
             .collect();
 
-        let ordered_models = ids.into_iter().filter_map(|id| model_map.remove(&id)).collect();
-
-        Ok(ordered_models)
+        Ok(ids.into_iter().filter_map(|id| model_map.remove(&id)).collect())
     }
 }

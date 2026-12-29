@@ -7,7 +7,7 @@ use serial_test::serial;
 #[serial]
 async fn test_i18n_middleware_with_query_param() {
     request::<App, _, _>(|request, _ctx| async move {
-        let res = request.get("/v1/sessions?lang=zh-CN").await;
+        let res = request.get("/v1/auth/list-sessions?lang=zh-CN").await;
         // 未带 Token 的情况统一下发 401 响应
         assert_eq!(res.status_code(), StatusCode::UNAUTHORIZED);
     })

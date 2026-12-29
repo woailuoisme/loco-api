@@ -1,4 +1,4 @@
-# 供 CNB 流水线使用的轻量 Distroless 运行时打包镜像（二进制由宿主机 volumes 增量编译产出）
+# 供 CNB 流水线使用的轻量 Distroless 运行时打包镜像（二进制由对应架构原生构建产出）
 FROM gcr.io/distroless/cc-debian13:nonroot
 
 ENV LOCO_ENV=production \
@@ -8,7 +8,6 @@ ENV LOCO_ENV=production \
 
 WORKDIR /app
 
-COPY --chown=65532:65532 storages/ /app/storages/
 COPY --chown=65532:65532 config/ /app/config/
 COPY --chown=65532:65532 locos /app/locos
 

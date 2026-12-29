@@ -6,10 +6,10 @@ use validator::Validate;
 #[derive(Debug, Clone, Deserialize, Validate, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SignInOAuth2Request {
-    #[validate(length(min = 1, message = "Provider ID 不能为空"))]
+    #[validate(length(min = 1, max = 50, message = "Provider ID is required"))]
     pub provider_id: String,
+    #[validate(custom(function = "super::validate_http_url"))]
     pub callback_url: Option<String>,
-    pub error_callback_url: Option<String>,
     pub redirect: Option<bool>,
 }
 

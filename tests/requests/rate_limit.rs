@@ -5,7 +5,7 @@ use locos::app::App;
 #[serial_test::serial]
 async fn auth_endpoint_rate_limiting_triggers_429() {
     request::<App, _, _>(|request, _ctx| async move {
-        // 快速连续对 /api/auth/sign-in/email 发送超额请求 (超过 5 次突发阈值)
+        // 快速连续对 /v1/auth/sign-in/email 发送超额请求 (超过突发阈值)
         let login_payload = serde_json::json!({
             "email": "rate_limit_test@example.com",
             "password": "wrong_password"
@@ -14,7 +14,7 @@ async fn auth_endpoint_rate_limiting_triggers_429() {
         let mut hit_429 = false;
 
         for _ in 0..12 {
-            let res = request.post("/v1/sessions/email").json(&login_payload).await;
+            let res = request.post("/v1/auth/sign-in/email").json(&login_payload).await;
             if res.status_code() == axum::http::StatusCode::TOO_MANY_REQUESTS {
                 hit_429 = true;
                 // 验证返回包含 Retry-After 头与 429 状态码

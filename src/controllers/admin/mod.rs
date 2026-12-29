@@ -16,15 +16,15 @@ use crate::{common::consts::api::API_PREFIX, setup::middleware::rate_limit};
 ///
 /// 配额 `per_second(1)` + `burst_size(3)`，显著高于其余端点的防护强度 ——
 /// 后台登录成功一次即获得全量用户管理权限，是最需要防爆破的单点。
-pub fn login_routes() -> Routes {
+pub fn login_routes(trust_proxy: bool) -> Routes {
     Routes::new()
         .prefix(&format!("{API_PREFIX}/admin/auth"))
         .add("/login", post(auth::login))
-        .layer(rate_limit::admin_login_rate_limit_layer())
+        .layer(rate_limit::admin_login_rate_limit_layer(trust_proxy))
 }
 
 /// 后台其余路由 (认证辅助 + 用户管理)
-pub fn routes() -> Routes {
+pub fn routes(trust_proxy: bool) -> Routes {
     Routes::new()
         .prefix(&format!("{API_PREFIX}/admin"))
         // 后台认证辅助
@@ -42,4 +42,5 @@ pub fn routes() -> Routes {
         )
         // 封禁 / 解封 (复用 AuthService 的实现)
         .add("/users/{id}/bans", post(user::ban).delete(user::unban))
+        .layer(rate_limit::api_rate_limit_layer(trust_proxy))
 }

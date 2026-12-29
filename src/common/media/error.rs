@@ -28,6 +28,12 @@ pub type MediaResult<T> = Result<T, MediaError>;
 
 impl From<MediaError> for loco_rs::Error {
     fn from(err: MediaError) -> Self {
-        Self::string(&err.to_string())
+        match err {
+            MediaError::InvalidInput(msg) => Self::BadRequest(msg),
+            other => {
+                tracing::error!(error = %other, "Media processing failure");
+                Self::InternalServerError
+            }
+        }
     }
 }

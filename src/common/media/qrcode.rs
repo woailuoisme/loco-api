@@ -151,9 +151,9 @@ impl QrCodeBuilder {
             }
         }
 
-        // 4. 如果配置了 Logo，原位合成中心 Logo
+        // 4. 如果配置了 Logo，使用带尺寸与内存限额的解码器合成中心 Logo
         if let Some(logo_cfg) = &self.logo {
-            let logo_img = image::load_from_memory(&logo_cfg.logo_bytes)?;
+            let logo_img = super::image::load_checked_image(&logo_cfg.logo_bytes)?;
             let logo_target_size = (actual_size as f32 * logo_cfg.scale_ratio) as u32;
 
             if logo_target_size > 0 {
@@ -182,8 +182,8 @@ impl QrCodeBuilder {
 
         let mut dynamic_img = DynamicImage::ImageRgba8(img);
 
-        // 5. 保持最近邻采样缩放至精确定制的尺寸 self.size
-        if actual_size != self.size {
+        // 5. 仅在放大或对齐整数倍时缩放，避免 `actual_size > self.size` 下采样丢失二维码模块导致不可扫描
+        if actual_size < self.size {
             dynamic_img = dynamic_img.resize_exact(self.size, self.size, imageops::FilterType::Nearest);
         }
 
@@ -210,6 +210,11 @@ impl QrCodeBuilder {
     pub fn to_svg_string(&self) -> MediaResult<String> {
         if self.content.is_empty() {
             return Err(MediaError::InvalidInput("QR code content cannot be empty".to_string()));
+        }
+        if self.logo.is_some() {
+            return Err(MediaError::InvalidInput(
+                "SVG QR output does not support embedded logo; use PNG output instead".to_string(),
+            ));
         }
 
         let code = QrCode::with_error_correction_level(self.content.as_bytes(), self.ec_level)?;

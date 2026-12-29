@@ -1,54 +1,17 @@
-//! 自定义 Axum Extractor 扩展模块
+//! 自定义 Axum Extractor 扩展模块（`ValidJson<T>` 与 `ValidQuery<T>`）
 //!
-//! 提供请求自动反序列化与校验的智能提取器。
+//! 统一返回强类型 [`AppError`]，按 `API.md` §2.4 / §5.2 渲染扁平 JSON：
+//! - 语法错误 / 缺失 Content-Type：`400 BAD_REQUEST`
+//! - 字段语义错误 / 校验失败：`422 VALIDATION_FAILED`（含归集的 `errors` 映射）
+//! - 脱敏 Axum/serde 原始解析报错，避免泄露内部结构体字段布局。
 
-use axum::{
-    extract::{FromRequest, Request},
-    response::{IntoResponse, Response},
-};
+use axum::extract::{FromRequest, FromRequestParts, Query, Request, rejection::JsonRejection};
 use serde::de::DeserializeOwned;
-use validator::Validate;
+use validator::{Validate, ValidationErrors, ValidationErrorsKind};
 
-/// 自动 JSON 参数解析与格式校验 Extractor [`ValidJson<T>`]
-///
-/// 提取客户端提交的 JSON Body，并自动调用 `validator::Validate::validate` 进行校验。
-///
-/// # 响应格式规范 (Response Formats)
-///
-/// - **反序列化失败（HTTP 400 Bad Request）**：当 JSON 语法错误或字段类型无法匹配时返回
-///   ```json
-///   {
-///     "success": false,
-///     "code": 400,
-///     "message": "Invalid JSON payload: ...",
-///     "errors": null
-///   }
-///   ```
-///
-/// - **业务校验失败（HTTP 422 Unprocessable Entity）**：符合 Loco 规范 (`https://loco.rs/docs/how-to/validate-requests/`) 返回结构化 `errors` 映射：
-///   ```json
-///   {
-///     "success": false,
-///     "code": 422,
-///     "message": "Invalid request payload parameters",
-///     "errors": {
-///       "title": [
-///         {
-///           "code": "length",
-///           "message": "title must be at least 3 characters",
-///           "params": { "min": 3, "value": "ab" }
-///         }
-///       ],
-///       "email": [
-///         {
-///           "code": "email",
-///           "message": null,
-///           "params": { "value": "not-an-email" }
-///         }
-///       ]
-///     }
-///   }
-///   ```
+use crate::errors::AppError;
+
+/// 自动 JSON 解析与校验 Extractor
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ValidJson<T>(pub T);
 
@@ -57,24 +20,19 @@ where
     T: DeserializeOwned + Validate + 'static,
     S: Send + Sync,
 {
-    type Rejection = Response;
+    type Rejection = AppError;
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
         let axum::Json(data) = axum::Json::<T>::from_request(req, state).await.map_err(|err| {
-            use axum::extract::rejection::JsonRejection;
-            // api.md §2.4：字段语义/结构不合法返回 422；纯语法错误或 Content-Type 缺失返回 400
+            tracing::debug!(error = %err, "JSON request extraction failed");
             match err {
-                JsonRejection::JsonDataError(e) => {
-                    super::response::ApiError::validation(format!("Invalid request payload: {e}"), None).into_response()
-                }
-                other => {
-                    super::response::ApiError::bad_request(format!("Invalid JSON payload: {other}")).into_response()
-                }
+                JsonRejection::JsonDataError(_) => AppError::unprocessable("Invalid request payload"),
+                _ => AppError::bad_request("Invalid JSON payload"),
             }
         })?;
 
         if let Err(validation_errors) = data.validate() {
-            return Err(format_validation_rejection(
+            return Err(validation_error_from(
                 "Invalid request payload parameters",
                 &validation_errors,
             ));
@@ -84,28 +42,25 @@ where
     }
 }
 
-/// 自动 Query 参数解析与格式校验 Extractor [`ValidQuery<T>`]
-///
-/// 提取客户端 URL Query 参数，并自动调用 `validator::Validate::validate` 进行校验。
+/// 自动 Query 参数解析与校验 Extractor（语义与 `ValidJson` 对齐）
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ValidQuery<T>(pub T);
 
-impl<T, S> axum::extract::FromRequestParts<S> for ValidQuery<T>
+impl<T, S> FromRequestParts<S> for ValidQuery<T>
 where
     T: DeserializeOwned + Validate + 'static,
     S: Send + Sync,
 {
-    type Rejection = Response;
+    type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut axum::http::request::Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let axum::extract::Query(data) = axum::extract::Query::<T>::from_request_parts(parts, state)
-            .await
-            .map_err(|err| {
-                super::response::ApiError::bad_request(format!("Invalid Query parameters: {err}")).into_response()
-            })?;
+        let Query(data) = Query::<T>::from_request_parts(parts, state).await.map_err(|err| {
+            tracing::debug!(error = %err, "Query parameter extraction failed");
+            AppError::unprocessable("Invalid query parameters")
+        })?;
 
         if let Err(validation_errors) = data.validate() {
-            return Err(format_validation_rejection(
+            return Err(validation_error_from(
                 "Invalid request query parameters",
                 &validation_errors,
             ));
@@ -115,26 +70,50 @@ where
     }
 }
 
-/// 把 validator 的结构化错误压平成 api.md §5.2 要求的 `{字段: ["文案"]}` 形状
-fn format_validation_rejection(msg: &str, errors: &validator::ValidationErrors) -> Response {
-    let mut map = serde_json::Map::new();
-    for (field, field_errors) in errors.field_errors() {
-        let messages: Vec<serde_json::Value> = field_errors
-            .iter()
-            .filter_map(|e| e.message.as_ref())
-            .map(|m| serde_json::Value::String(m.to_string()))
-            .collect();
-        if !messages.is_empty() {
-            map.insert(field.to_string(), serde_json::Value::Array(messages));
+/// 递归拍平 `validator::ValidationErrors`（覆盖 `Field` / `Struct` / `List` 嵌套错误）
+fn collect_validation_errors(
+    prefix: &str,
+    errors: &ValidationErrors,
+    out: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    for (field, kind) in errors.errors() {
+        let key = if prefix.is_empty() {
+            field.to_string()
+        } else {
+            format!("{prefix}.{field}")
+        };
+        match kind {
+            ValidationErrorsKind::Field(field_errors) => {
+                let messages: Vec<serde_json::Value> = field_errors
+                    .iter()
+                    .map(|e| {
+                        let text = e
+                            .message
+                            .as_ref()
+                            .map_or_else(|| format!("Invalid value ({})", e.code), ToString::to_string);
+                        serde_json::Value::String(text)
+                    })
+                    .collect();
+                if !messages.is_empty() {
+                    out.insert(key, serde_json::Value::Array(messages));
+                }
+            }
+            ValidationErrorsKind::Struct(nested) => {
+                collect_validation_errors(&key, nested, out);
+            }
+            ValidationErrorsKind::List(items) => {
+                for (idx, nested) in items {
+                    collect_validation_errors(&format!("{key}.{idx}"), nested, out);
+                }
+            }
         }
     }
+}
 
-    let details = if map.is_empty() {
-        None
-    } else {
-        Some(serde_json::Value::Object(map))
-    };
-    super::response::ApiError::validation(msg, details).into_response()
+fn validation_error_from(msg: &str, errors: &ValidationErrors) -> AppError {
+    let mut map = serde_json::Map::new();
+    collect_validation_errors("", errors, &mut map);
+    AppError::validation(msg, serde_json::Value::Object(map))
 }
 
 #[cfg(test)]
@@ -144,6 +123,7 @@ mod tests {
         Router,
         body::Body,
         http::Request,
+        response::{IntoResponse, Response},
         routing::{get, post},
     };
     use serde::{Deserialize, Serialize};
@@ -166,14 +146,12 @@ mod tests {
     #[tokio::test]
     async fn test_valid_json_success() {
         let app = Router::new().route("/test", post(dummy_handler));
-
         let req = Request::builder()
             .method("POST")
             .uri("/test")
             .header("content-type", "application/json")
             .body(Body::from(r#"{"name": "Alice"}"#))
             .unwrap();
-
         let res = app.oneshot(req).await.unwrap();
         assert_eq!(res.status(), axum::http::StatusCode::OK);
     }
@@ -181,43 +159,37 @@ mod tests {
     #[tokio::test]
     async fn test_valid_json_validation_failure_422() {
         let app = Router::new().route("/test", post(dummy_handler));
-
         let req = Request::builder()
             .method("POST")
             .uri("/test")
             .header("content-type", "application/json")
             .body(Body::from(r#"{"name": "ab"}"#))
             .unwrap();
-
         let res = app.oneshot(req).await.unwrap();
         assert_eq!(res.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[tokio::test]
-    async fn test_valid_query_success() {
+    async fn test_valid_query_success_and_422() {
         let app = Router::new().route("/query", get(dummy_query_handler));
-
-        let req = Request::builder()
+        let ok_req = Request::builder()
             .method("GET")
             .uri("/query?name=Bob123")
             .body(Body::empty())
             .unwrap();
+        assert_eq!(
+            app.clone().oneshot(ok_req).await.unwrap().status(),
+            axum::http::StatusCode::OK
+        );
 
-        let res = app.oneshot(req).await.unwrap();
-        assert_eq!(res.status(), axum::http::StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn test_valid_query_validation_failure_422() {
-        let app = Router::new().route("/query", get(dummy_query_handler));
-
-        let req = Request::builder()
+        let bad_req = Request::builder()
             .method("GET")
             .uri("/query?name=b")
             .body(Body::empty())
             .unwrap();
-
-        let res = app.oneshot(req).await.unwrap();
-        assert_eq!(res.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            app.oneshot(bad_req).await.unwrap().status(),
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY
+        );
     }
 }

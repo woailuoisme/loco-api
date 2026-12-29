@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use image::{DynamicImage, GenericImageView, ImageFormat, codecs::jpeg::JpegEncoder, imageops};
+use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader, Limits, codecs::jpeg::JpegEncoder, imageops};
 use std::io::Cursor;
 
 use crate::common::consts;
@@ -57,9 +57,7 @@ pub enum OutputFormat {
     Jpeg {
         quality: u8,
     },
-    Webp {
-        quality: u8,
-    },
+    Webp,
     Bmp,
     Ico,
 }
@@ -71,6 +69,29 @@ pub struct ImageProcessor {
     format: OutputFormat,
 }
 
+/// 从内存切片加载图片并在**全量像素解压前**校验尺寸与内存限额（防图片炸弹 OOM DoS）
+pub(super) fn load_checked_image(slice: &[u8]) -> MediaResult<DynamicImage> {
+    let max_dim = consts::media::MAX_DIMENSION;
+    let max_alloc = u64::from(max_dim) * u64::from(max_dim) * 4;
+
+    let dim_reader = ImageReader::new(Cursor::new(slice)).with_guessed_format()?;
+    let (w, h) = dim_reader.into_dimensions()?;
+    if w > max_dim || h > max_dim {
+        return Err(MediaError::InvalidInput(format!(
+            "Image dimensions ({w}x{h}) exceed maximum allowed safety limit of {max_dim}x{max_dim}px"
+        )));
+    }
+
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(max_dim);
+    limits.max_image_height = Some(max_dim);
+    limits.max_alloc = Some(max_alloc);
+
+    let mut reader = ImageReader::new(Cursor::new(slice)).with_guessed_format()?;
+    reader.limits(limits);
+    Ok(reader.decode()?)
+}
+
 impl ImageProcessor {
     /// 从字节数据中加载并解析图片（泛型支持 `&[u8]`, `Vec<u8>`, `Bytes` 等，包含 8000px 维度防炸安全保护）
     pub fn from_bytes(bytes: impl AsRef<[u8]>) -> MediaResult<Self> {
@@ -78,15 +99,7 @@ impl ImageProcessor {
         if slice.is_empty() {
             return Err(MediaError::InvalidInput("Image input byte array is empty".to_string()));
         }
-        let image = image::load_from_memory(slice)?;
-        let (w, h) = image.dimensions();
-        if w > consts::media::MAX_DIMENSION || h > consts::media::MAX_DIMENSION {
-            return Err(MediaError::InvalidInput(format!(
-                "Image dimensions ({w}x{h}) exceed maximum allowed safety limit of {}x{}px",
-                consts::media::MAX_DIMENSION,
-                consts::media::MAX_DIMENSION
-            )));
-        }
+        let image = load_checked_image(slice)?;
         Ok(Self {
             image,
             format: OutputFormat::Png,
@@ -127,12 +140,14 @@ impl ImageProcessor {
         }
     }
 
-    /// 执行图像尺寸调整/裁剪操作
+    /// 执行图像尺寸调整/裁剪操作（目标边长自动受 `MAX_DIMENSION` 安全上限钳制）
     #[must_use]
     pub fn resize(mut self, target_width: u32, target_height: u32, mode: ResizeMode) -> Self {
         if target_width == 0 || target_height == 0 {
             return self;
         }
+        let target_width = target_width.min(consts::media::MAX_DIMENSION);
+        let target_height = target_height.min(consts::media::MAX_DIMENSION);
 
         self.image = match mode {
             ResizeMode::Fit => self
@@ -248,7 +263,7 @@ impl ImageProcessor {
             return Ok(self);
         }
 
-        let watermark_dynamic = image::load_from_memory(slice)?;
+        let watermark_dynamic = load_checked_image(slice)?;
         let (base_w, base_h) = self.image.dimensions();
         let (wm_w, wm_h) = watermark_dynamic.dimensions();
 
@@ -268,7 +283,11 @@ impl ImageProcessor {
         let (cur_wm_w, cur_wm_h) = final_wm_dynamic.dimensions();
 
         let mut wm_rgba = final_wm_dynamic.to_rgba8();
-        let alpha = opacity.clamp(0.0, 1.0);
+        let alpha = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         if alpha < 1.0 {
             for pixel in wm_rgba.pixels_mut() {
                 pixel[3] = (f32::from(pixel[3]) * alpha) as u8;
@@ -300,9 +319,9 @@ impl ImageProcessor {
         Ok(self)
     }
 
-    /// 快捷导出为现代化 Web 推荐的高效 WebP 字节流 (返回 `bytes::Bytes` 实现零拷贝)
-    pub fn to_webp_optimal(self, quality: u8) -> MediaResult<Bytes> {
-        self.format(OutputFormat::Webp { quality }).to_bytes()
+    /// 快捷导出为无损 WebP 字节流（`image 0.25` 内置 WebP 编码器仅支持无损模式）
+    pub fn to_webp_optimal(self, _quality: u8) -> MediaResult<Bytes> {
+        self.format(OutputFormat::Webp).to_bytes()
     }
 
     /// 转换并导出为 `bytes::Bytes` 容器 (零拷贝 HTTP 对接)
@@ -324,13 +343,9 @@ impl ImageProcessor {
                     image::ExtendedColorType::Rgb8,
                 )?;
             }
-            OutputFormat::Webp { quality } => {
+            OutputFormat::Webp => {
                 let encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut cursor);
-                if quality >= consts::media::WEBP_LOSSLESS_QUALITY {
-                    self.image.write_with_encoder(encoder)?;
-                } else {
-                    self.image.write_to(&mut cursor, ImageFormat::WebP)?;
-                }
+                self.image.write_with_encoder(encoder)?;
             }
             OutputFormat::Bmp => {
                 self.image.write_to(&mut cursor, ImageFormat::Bmp)?;
@@ -347,5 +362,25 @@ impl ImageProcessor {
     #[must_use]
     pub fn to_dynamic_image(self) -> DynamicImage {
         self.image
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_rejects_oversized_png_dimensions_before_decode() {
+        // Minimal PNG signature + IHDR declaring 20000x20000 pixels (exceeds MAX_DIMENSION)
+        let mut fake_png = Vec::with_capacity(33);
+        fake_png.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        fake_png.extend_from_slice(&13_u32.to_be_bytes());
+        fake_png.extend_from_slice(b"IHDR");
+        fake_png.extend_from_slice(&20_000_u32.to_be_bytes());
+        fake_png.extend_from_slice(&20_000_u32.to_be_bytes());
+        fake_png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        fake_png.extend_from_slice(&0_u32.to_be_bytes());
+
+        assert!(ImageProcessor::from_bytes(&fake_png).is_err());
     }
 }

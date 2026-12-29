@@ -4,6 +4,7 @@
 
 pub mod admin;
 pub mod auth;
+pub mod extractors;
 pub mod files;
 pub mod health;
 pub mod home;

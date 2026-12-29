@@ -5,7 +5,6 @@ pub mod prelude;
 pub mod account;
 pub mod invitation;
 pub mod member;
-pub mod notifications;
 pub mod organization;
 pub mod session;
 pub mod two_factor;

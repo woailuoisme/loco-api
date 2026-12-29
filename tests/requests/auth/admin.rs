@@ -11,7 +11,7 @@ async fn test_admin_management_and_impersonation() {
         // 1. 注册超级管理员与普通用户
         let admin_email = format!("admin_{}@example.com", Uuid::new_v4().simple());
         let admin_reg = request
-            .post("/v1/users")
+            .post("/v1/auth/sign-up/email")
             .add_header("x-forwarded-for", "10.30.1.1")
             .json(&serde_json::json!({
                 "email": admin_email,
@@ -20,18 +20,16 @@ async fn test_admin_management_and_impersonation() {
             }))
             .await;
         assert_eq!(admin_reg.status_code(), StatusCode::CREATED);
-        let admin_auth: AuthSessionResource = serde_json::from_str(&admin_reg.text()).unwrap();
+        let admin_auth: AuthResource = serde_json::from_str(&admin_reg.text()).unwrap();
 
         // 提升为平台 admin 角色
-        let admin_model = user::Entity::find_by_id(&ctx.db, &admin_auth.user.id)
-            .await
-            .unwrap()
-            .unwrap();
-        admin_model.set_role(&ctx.db, "admin").await.unwrap();
+        let admin_id = Uuid::parse_str(&admin_auth.user.id).unwrap();
+        let admin_model = user::Entity::find_by_id(&ctx.db, admin_id).await.unwrap().unwrap();
+        admin_model.set_role(&ctx.db, user::UserRole::Admin).await.unwrap();
 
         let user_email = format!("user_{}@example.com", Uuid::new_v4().simple());
         let user_reg = request
-            .post("/v1/users")
+            .post("/v1/auth/sign-up/email")
             .add_header("x-forwarded-for", "10.30.1.2")
             .json(&serde_json::json!({
                 "email": user_email,
@@ -40,11 +38,11 @@ async fn test_admin_management_and_impersonation() {
             }))
             .await;
         assert_eq!(user_reg.status_code(), StatusCode::CREATED);
-        let user_auth: AuthSessionResource = serde_json::from_str(&user_reg.text()).unwrap();
+        let user_auth: AuthResource = serde_json::from_str(&user_reg.text()).unwrap();
 
         // 2. 非管理员调用管理员接口应返回 403 Forbidden
         let forbidden_resp = request
-            .get("/v1/admin/accounts")
+            .get("/v1/auth/admin/list-users")
             .add_header("x-forwarded-for", "10.30.1.3")
             .add_header(axum::http::header::AUTHORIZATION, format!("Bearer {}", user_auth.token))
             .await;
@@ -52,7 +50,7 @@ async fn test_admin_management_and_impersonation() {
 
         // 3. 管理员分页获取用户列表
         let list_resp = request
-            .get("/v1/admin/accounts?limit=10")
+            .get("/v1/auth/admin/list-users?limit=10")
             .add_header("x-forwarded-for", "10.30.1.4")
             .add_header(
                 axum::http::header::AUTHORIZATION,
@@ -64,9 +62,9 @@ async fn test_admin_management_and_impersonation() {
         assert!(list_data.meta.total >= 2);
         assert!(!list_data.items.is_empty());
 
-        // 4. 管理员设置用户角色
-        let role_resp = request
-            .patch("/v1/admin/user-roles")
+        // 4. 管理员设置用户角色（非法角色应被 422 拒绝，合法角色 user/admin 可正常修改）
+        let bad_role_resp = request
+            .post("/v1/auth/admin/set-role")
             .add_header("x-forwarded-for", "10.30.1.5")
             .add_header(
                 axum::http::header::AUTHORIZATION,
@@ -77,13 +75,42 @@ async fn test_admin_management_and_impersonation() {
                 "role": "moderator"
             }))
             .await;
+        assert_eq!(bad_role_resp.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let role_resp = request
+            .post("/v1/auth/admin/set-role")
+            .add_header("x-forwarded-for", "10.30.1.5")
+            .add_header(
+                axum::http::header::AUTHORIZATION,
+                format!("Bearer {}", admin_auth.token),
+            )
+            .json(&serde_json::json!({
+                "userId": user_auth.user.id,
+                "role": "admin"
+            }))
+            .await;
         assert_eq!(role_resp.status_code(), StatusCode::OK);
         let updated_user: UserResource = serde_json::from_str(&role_resp.text()).unwrap();
-        assert_eq!(updated_user.role, "moderator");
+        assert_eq!(updated_user.role, "admin");
+
+        // 切回普通用户以继续后续模拟与软删用例
+        let reset_role_resp = request
+            .post("/v1/auth/admin/set-role")
+            .add_header("x-forwarded-for", "10.30.1.5")
+            .add_header(
+                axum::http::header::AUTHORIZATION,
+                format!("Bearer {}", admin_auth.token),
+            )
+            .json(&serde_json::json!({
+                "userId": user_auth.user.id,
+                "role": "user"
+            }))
+            .await;
+        assert_eq!(reset_role_resp.status_code(), StatusCode::OK);
 
         // 5. 管理员封禁用户
         let ban_resp = request
-            .patch("/v1/admin/user-bans")
+            .post("/v1/auth/admin/ban-user")
             .add_header("x-forwarded-for", "10.30.1.6")
             .add_header(
                 axum::http::header::AUTHORIZATION,
@@ -101,14 +128,14 @@ async fn test_admin_management_and_impersonation() {
 
         // 被封禁用户的原会话已被撤销，当前会话接口返回 401
         let check_session = request
-            .get("/v1/sessions/current")
+            .get("/v1/auth/get-session")
             .add_header("x-forwarded-for", "10.30.1.7")
             .add_header(axum::http::header::AUTHORIZATION, format!("Bearer {}", user_auth.token))
             .await;
         assert_eq!(check_session.status_code(), StatusCode::UNAUTHORIZED);
 
         let list_auth_session = request
-            .get("/v1/sessions")
+            .get("/v1/auth/list-sessions")
             .add_header("x-forwarded-for", "10.30.1.8")
             .add_header(axum::http::header::AUTHORIZATION, format!("Bearer {}", user_auth.token))
             .await;
@@ -116,7 +143,7 @@ async fn test_admin_management_and_impersonation() {
 
         // 6. 管理员解封用户
         let unban_resp = request
-            .delete("/v1/admin/user-bans")
+            .post("/v1/auth/admin/unban-user")
             .add_header("x-forwarded-for", "10.30.1.9")
             .add_header(
                 axum::http::header::AUTHORIZATION,
@@ -132,7 +159,7 @@ async fn test_admin_management_and_impersonation() {
 
         // 7. 管理员模拟用户登录 (Impersonation)
         let imp_resp = request
-            .post("/v1/admin/impersonation-sessions")
+            .post("/v1/auth/admin/impersonate-user")
             .add_header("x-forwarded-for", "10.30.1.10")
             .add_header(
                 axum::http::header::AUTHORIZATION,
@@ -148,7 +175,7 @@ async fn test_admin_management_and_impersonation() {
 
         // 模拟会话验证
         let imp_session_resp = request
-            .get("/v1/sessions/current")
+            .get("/v1/auth/get-session")
             .add_header("x-forwarded-for", "10.30.1.11")
             .add_header(axum::http::header::AUTHORIZATION, format!("Bearer {}", imp_auth.token))
             .await;
@@ -162,7 +189,7 @@ async fn test_admin_management_and_impersonation() {
 
         // 8. 停止模拟并恢复管理员原身份
         let stop_resp = request
-            .delete("/v1/admin/impersonation-sessions")
+            .post("/v1/auth/admin/stop-impersonating")
             .add_header("x-forwarded-for", "10.30.1.12")
             .add_header(axum::http::header::AUTHORIZATION, format!("Bearer {}", imp_auth.token))
             .await;
@@ -170,9 +197,9 @@ async fn test_admin_management_and_impersonation() {
         let restored_auth: AuthResource = serde_json::from_str(&stop_resp.text()).unwrap();
         assert_eq!(restored_auth.user.id, admin_auth.user.id);
 
-        // 9. 管理员物理删除用户
+        // 9. 管理员软删除用户
         let rm_resp = request
-            .delete("/v1/admin/accounts")
+            .post("/v1/auth/admin/remove-user")
             .add_header("x-forwarded-for", "10.30.1.13")
             .add_header(
                 axum::http::header::AUTHORIZATION,

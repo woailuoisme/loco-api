@@ -53,11 +53,12 @@ impl HttpMetrics {
     }
 }
 
-/// 初始化指标管线并设置全局 HTTP 指标
+/// 初始化指标管线（`HTTP_METRICS` 在订阅者成功注册后由 `telemetry::init` 绑定，避免失败时指向已关闭 Provider）
 pub fn init_meter_provider(config: &OtelConfig) -> Result<SdkMeterProvider, Box<dyn std::error::Error + Send + Sync>> {
+    let endpoint = config.signal_endpoint("/v1/metrics");
     let exporter = MetricExporter::builder()
         .with_http()
-        .with_endpoint(&config.endpoint)
+        .with_endpoint(endpoint)
         .with_timeout(Duration::from_secs(config.export_timeout_secs))
         .build()?;
 
@@ -67,8 +68,11 @@ pub fn init_meter_provider(config: &OtelConfig) -> Result<SdkMeterProvider, Box<
         .with_resource(resource)
         .build();
 
-    let meter = meter_provider.meter("loco-api");
-    let _ = HTTP_METRICS.set(HttpMetrics::new(&meter));
-
     Ok(meter_provider)
+}
+
+/// 在订阅者注册成功后绑定全局 HTTP 指标
+pub(super) fn register_http_metrics(meter_provider: &SdkMeterProvider) {
+    let meter = meter_provider.meter(crate::common::consts::app::APP_NAME);
+    let _ = HTTP_METRICS.set(HttpMetrics::new(&meter));
 }

@@ -1,3 +1,4 @@
+pub mod config;
 pub mod consts;
 pub mod diagnostics;
 pub mod excel;

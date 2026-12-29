@@ -23,7 +23,7 @@ impl RealtimeMessage {
     /// 创建新的实时事件消息信封
     pub fn new(channel: impl Into<String>, event: impl Into<String>, payload: serde_json::Value) -> Self {
         Self {
-            id: Uuid::new_v4().to_string(),
+            id: Uuid::now_v7().to_string(),
             event: event.into(),
             channel: channel.into(),
             payload,

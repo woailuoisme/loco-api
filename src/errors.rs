@@ -1,16 +1,17 @@
 //! # 全局统一异常处理模块 (Unified Application Error System)
 //!
 //! 提供全项目通用的 `AppError` 枚举与 `AppResult<T>` 类型别名。
-//! 自动实现 `axum::response::IntoResponse`，统一输出标准 JSON 格式 [`crate::dtos::common::ApiError`]。
-//! 遵循纯 3 位 HTTP 状态码标准（如 401, 403, 404, 500）。
+//! 自动实现 `axum::response::IntoResponse`，统一输出扁平 JSON 格式 [`crate::dtos::common::ApiError`]。
 //!
-//! ## JSON 响应契约示例 (JSON Response Example)
+//! ## JSON 响应契约示例 (API.md §5.2)
 //! ```json
 //! {
 //!   "code": "AUTH_TOKEN_INVALID",
 //!   "message": "Token 已过期"
 //! }
 //! ```
+
+use std::borrow::Cow;
 
 use axum::{
     Json,
@@ -35,6 +36,10 @@ pub enum AppError {
     #[error("{2}")]
     Coded(StatusCode, &'static str, String),
 
+    /// 携带字段级校验错误表的异常 (422 `VALIDATION_FAILED`)
+    #[error("{0}")]
+    Validation(String, serde_json::Value),
+
     /// 600 ~ 999 业务逻辑错误 (默认 Wire 状态码 HTTP 400 Bad Request)
     #[error("{1}")]
     Biz(u32, String),
@@ -46,37 +51,47 @@ pub enum AppError {
 
 impl AppError {
     /// 获取对应的 HTTP 状态码
+    #[must_use]
     pub fn status_code(&self) -> StatusCode {
         match self {
             Self::Custom(status, _) | Self::Coded(status, _, _) => *status,
+            Self::Validation(_, _) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Biz(_, _) => StatusCode::BAD_REQUEST,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
     /// 获取标准错误码数字 (3位 HTTP 状态码数字或 600~999 业务错误码)
+    #[must_use]
     pub fn error_code(&self) -> u32 {
         match self {
             Self::Custom(status, _) | Self::Coded(status, _, _) => u32::from(status.as_u16()),
+            Self::Validation(_, _) => u32::from(StatusCode::UNPROCESSABLE_ENTITY.as_u16()),
             Self::Biz(code, _) => *code,
             Self::Internal(_) => u32::from(StatusCode::INTERNAL_SERVER_ERROR.as_u16()),
         }
     }
 
     /// 提取异常的真实原始消息
+    #[must_use]
     pub fn message(&self) -> &str {
         match self {
-            Self::Custom(_, msg) | Self::Coded(_, _, msg) | Self::Biz(_, msg) | Self::Internal(msg) => msg.as_str(),
+            Self::Custom(_, msg)
+            | Self::Coded(_, _, msg)
+            | Self::Validation(msg, _)
+            | Self::Biz(_, msg)
+            | Self::Internal(msg) => msg.as_str(),
         }
     }
 
-    /// 获取 Wire 层错误码字符串 (api.md §5.2 词表)
+    /// 获取 Wire 层错误码字符串 (`API.md` §5.2 词表)
     #[must_use]
-    pub fn code(&self) -> String {
+    pub fn code(&self) -> Cow<'static, str> {
         match self {
-            Self::Coded(_, code, _) => (*code).to_string(),
-            Self::Biz(code, _) => format!("BIZ_{code}"),
-            _ => error_code_for(self.status_code()).to_string(),
+            Self::Coded(_, code, _) => Cow::Borrowed(code),
+            Self::Validation(_, _) => Cow::Borrowed("VALIDATION_FAILED"),
+            Self::Biz(code, _) => Cow::Owned(format!("BIZ_{code}")),
+            _ => Cow::Borrowed(error_code_for(self.status_code())),
         }
     }
 
@@ -105,6 +120,11 @@ impl AppError {
         Self::Custom(StatusCode::CONFLICT, msg.into())
     }
 
+    /// 解析 UUID 字符串，格式非法时返回 400 Bad Request
+    pub fn parse_uuid(raw: &str, field: &str) -> AppResult<uuid::Uuid> {
+        uuid::Uuid::parse_str(raw.trim()).map_err(|_| Self::bad_request(format!("Invalid {field} UUID")))
+    }
+
     /// 构造 500 Internal Server Error 异常
     pub fn internal(msg: impl Into<String>) -> Self {
         Self::Internal(msg.into())
@@ -115,11 +135,30 @@ impl AppError {
         Self::Coded(status, code, msg.into())
     }
 
-    /// 判定错误是否为唯一约束冲突（并发下唯一索引兜底，避免 500）
+    /// 判定错误是否为唯一约束冲突（优先基于 PostgreSQL SQLSTATE 23505，并发唯一索引兜底）
+    #[must_use]
+    pub fn is_db_unique_violation(err: &sea_orm::DbErr) -> bool {
+        if matches!(err.sql_err(), Some(sea_orm::SqlErr::UniqueConstraintViolation(_))) {
+            return true;
+        }
+        Self::is_unique_violation(err)
+    }
+
+    /// 判定 `ModelError` 是否为唯一约束冲突
+    #[must_use]
+    pub fn is_model_unique_violation(err: &loco_rs::model::ModelError) -> bool {
+        match err {
+            loco_rs::model::ModelError::EntityAlreadyExists => true,
+            loco_rs::model::ModelError::DbErr(db_err) => Self::is_db_unique_violation(db_err),
+            other => Self::is_unique_violation(other),
+        }
+    }
+
+    /// 判定错误文本是否包含唯一约束冲突标识（23505 / duplicate key / unique constraint）
     #[must_use]
     pub fn is_unique_violation(err: impl std::fmt::Display) -> bool {
-        let msg = err.to_string();
-        msg.contains("duplicate key") || msg.contains("unique constraint")
+        let msg = err.to_string().to_ascii_lowercase();
+        msg.contains("23505") || msg.contains("duplicate key") || msg.contains("unique constraint")
     }
 
     /// 401 邮箱/用户名或口令不正确 (防枚举)
@@ -160,6 +199,21 @@ impl AppError {
     /// 429 请求凭据过于频繁
     pub fn rate_limited(msg: impl Into<String>) -> Self {
         Self::with_code(StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED", msg.into())
+    }
+
+    /// 构造 422 字段校验失败异常（带字段错误映射）
+    pub fn validation(msg: impl Into<String>, errors: serde_json::Value) -> Self {
+        Self::Validation(msg.into(), errors)
+    }
+
+    /// 构造 422 业务校验异常
+    pub fn unprocessable(msg: impl Into<String>) -> Self {
+        Self::Custom(StatusCode::UNPROCESSABLE_ENTITY, msg.into())
+    }
+
+    /// 构造 503 服务不可用异常
+    pub fn service_unavailable(msg: impl Into<String>) -> Self {
+        Self::Custom(StatusCode::SERVICE_UNAVAILABLE, msg.into())
     }
 
     /// 构造 600~999 业务异常
@@ -204,13 +258,55 @@ impl From<loco_rs::model::ModelError> for AppError {
 
 impl From<AppError> for loco_rs::Error {
     fn from(err: AppError) -> Self {
-        Self::string(&err.to_string())
+        match err {
+            AppError::Custom(StatusCode::NOT_FOUND, _) => Self::NotFound,
+            AppError::Custom(StatusCode::UNAUTHORIZED, msg) => Self::Unauthorized(msg),
+            AppError::Custom(StatusCode::BAD_REQUEST, msg) => Self::BadRequest(msg),
+            AppError::Custom(status, msg) => Self::CustomError(
+                status,
+                loco_rs::controller::ErrorDetail::new(error_code_for(status), msg),
+            ),
+            AppError::Coded(status, code, msg) => {
+                Self::CustomError(status, loco_rs::controller::ErrorDetail::new(code, msg))
+            }
+            AppError::Validation(msg, errors) => Self::CustomError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                loco_rs::controller::ErrorDetail {
+                    error: Some("VALIDATION_FAILED".to_string()),
+                    description: Some(msg),
+                    errors: Some(errors),
+                },
+            ),
+            AppError::Biz(code, msg) => Self::CustomError(
+                StatusCode::BAD_REQUEST,
+                loco_rs::controller::ErrorDetail::new(format!("BIZ_{code}"), msg),
+            ),
+            AppError::Internal(detail) => {
+                tracing::error!(detail = %detail, "AppError::Internal 转换为 Loco InternalServerError");
+                Self::InternalServerError
+            }
+        }
     }
 }
 
 impl From<sea_orm::DbErr> for AppError {
     fn from(err: sea_orm::DbErr) -> Self {
-        Self::Internal(err.to_string())
+        match err.sql_err() {
+            Some(sea_orm::SqlErr::UniqueConstraintViolation(_)) => Self::conflict("Resource already exists"),
+            Some(sea_orm::SqlErr::ForeignKeyConstraintViolation(_)) => {
+                Self::bad_request("Referenced resource constraint violated")
+            }
+            _ => Self::Internal(err.to_string()),
+        }
+    }
+}
+
+impl From<sea_orm::TransactionError<Self>> for AppError {
+    fn from(err: sea_orm::TransactionError<Self>) -> Self {
+        match err {
+            sea_orm::TransactionError::Connection(db_err) => Self::from(db_err),
+            sea_orm::TransactionError::Transaction(app_err) => app_err,
+        }
     }
 }
 
@@ -228,13 +324,21 @@ impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let status = self.status_code();
 
-        // 500 生产脱敏 (api.md §5.2)：原始异常消息只写入服务端日志，
+        // 500 生产脱敏 (API.md §5.2)：原始异常消息只写入服务端日志，
         // 对外统一返回通用提示，杜绝泄漏数据库错误、异常名与源码路径。
         if status == StatusCode::INTERNAL_SERVER_ERROR {
             tracing::error!(detail = %self.message(), "服务器内部故障");
             return (
                 status,
                 Json(ApiError::new("INTERNAL_SERVER_ERROR", "An unexpected error occurred")),
+            )
+                .into_response();
+        }
+
+        if let Self::Validation(msg, errors) = self {
+            return (
+                status,
+                Json(ApiError::with_errors("VALIDATION_FAILED", msg, Some(errors))),
             )
                 .into_response();
         }
@@ -251,12 +355,12 @@ impl From<crate::common::realtime::RealtimeError> for AppError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Centrifugo service is not configured".to_string(),
             ),
-            crate::common::realtime::RealtimeError::Token(e) => Self::Custom(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to generate realtime token: {e}"),
-            ),
+            crate::common::realtime::RealtimeError::Token(e) => {
+                Self::Internal(format!("Failed to generate realtime token: {e}"))
+            }
             crate::common::realtime::RealtimeError::Client(e) => {
-                Self::Custom(StatusCode::BAD_GATEWAY, format!("Centrifugo server error: {e}"))
+                tracing::error!(error = %e, "Centrifugo 上游请求失败");
+                Self::Custom(StatusCode::BAD_GATEWAY, "Realtime service unavailable".to_string())
             }
             other => Self::Internal(other.to_string()),
         }
@@ -324,9 +428,11 @@ mod tests {
         for err in [
             AppError::invalid_credentials("x"),
             AppError::token_expired("x"),
+            AppError::token_revoked("x"),
             AppError::account_banned("x"),
             AppError::email_exists("x"),
             AppError::otp_invalid("x"),
+            AppError::otp_expired("x"),
             AppError::rate_limited("x"),
         ] {
             assert_eq!(

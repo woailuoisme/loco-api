@@ -1,53 +1,41 @@
 //! # Meilisearch 全文搜索引擎驱动 (Meilisearch Engine)
 
-use crate::common::scout::{
-    builder::{ScoutQuery, SearchResult},
-    config::MeilisearchConfig,
-    traits::Engine,
-};
+use std::time::Duration;
+
 use async_trait::async_trait;
 use loco_rs::prelude::*;
 use meilisearch_sdk::client::Client;
 use serde_json::Value;
 
-use std::collections::HashMap;
-use std::sync::{LazyLock, RwLock};
+use crate::common::scout::{
+    builder::{ScoutQuery, SearchResult},
+    config::MeilisearchConfig,
+    traits::Engine,
+};
 
-static CLIENT_CACHE: LazyLock<RwLock<HashMap<String, Client>>> = LazyLock::new(|| RwLock::new(HashMap::new()));
-
-/// Meilisearch 全文搜索引擎驱动结构体 (MeilisearchEngine)
+/// Meilisearch 全文搜索引擎驱动结构体（推荐通过 `AppContext::shared_store` 共享复用）
+#[derive(Clone)]
 pub struct MeilisearchEngine {
     client: Client,
     config: MeilisearchConfig,
 }
 
 impl MeilisearchEngine {
-    /// 创建 MeilisearchEngine 实例，自动复用全局 HTTP 客户端连接池
+    /// 创建 `MeilisearchEngine` 实例
     pub fn new(config: MeilisearchConfig) -> Result<Self> {
-        let cache_key = format!("{}:{:?}", config.host, config.api_key);
-
-        if let Ok(read_guard) = CLIENT_CACHE.read()
-            && let Some(cached_client) = read_guard.get(&cache_key)
-        {
-            return Ok(Self {
-                client: cached_client.clone(),
-                config,
-            });
-        }
-
-        let client = Client::new(&config.host, config.api_key.as_deref())
+        let client = Client::new(&config.host, config.expose_api_key())
             .map_err(|e| Error::string(&format!("Meilisearch client init failed: {e}")))?;
-
-        if let Ok(mut write_guard) = CLIENT_CACHE.write() {
-            write_guard.insert(cache_key, client.clone());
-        }
-
         Ok(Self { client, config })
     }
 
     /// 获取底层官方 SDK Client 句柄
+    #[must_use]
     pub fn client(&self) -> &Client {
         &self.client
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(self.config.timeout_sec.max(1))
     }
 }
 
@@ -65,9 +53,9 @@ impl Engine for MeilisearchEngine {
         let prefixed_index = self.config.prefixed_index(index_name);
         let index = self.client.index(&prefixed_index);
 
-        let task_info = index
-            .add_documents(docs, None)
+        let task_info = tokio::time::timeout(self.timeout(), index.add_documents(docs, Some("id")))
             .await
+            .map_err(|_| Error::string("Meilisearch update timed out"))?
             .map_err(|e| Error::string(&format!("Meilisearch update failed: {e}")))?;
 
         tracing::info!(
@@ -84,9 +72,9 @@ impl Engine for MeilisearchEngine {
         let prefixed_index = self.config.prefixed_index(index_name);
         let index = self.client.index(&prefixed_index);
 
-        let task_info = index
-            .delete_documents(ids)
+        let task_info = tokio::time::timeout(self.timeout(), index.delete_documents(ids))
             .await
+            .map_err(|_| Error::string("Meilisearch delete timed out"))?
             .map_err(|e| Error::string(&format!("Meilisearch delete failed: {e}")))?;
 
         tracing::info!(
@@ -103,9 +91,9 @@ impl Engine for MeilisearchEngine {
         let prefixed_index = self.config.prefixed_index(index_name);
         let index = self.client.index(&prefixed_index);
 
-        let task_info = index
-            .delete_all_documents()
+        let task_info = tokio::time::timeout(self.timeout(), index.delete_all_documents())
             .await
+            .map_err(|_| Error::string("Meilisearch flush timed out"))?
             .map_err(|e| Error::string(&format!("Meilisearch flush failed: {e}")))?;
 
         tracing::info!(
@@ -122,29 +110,25 @@ impl Engine for MeilisearchEngine {
         let index = self.client.index(&prefixed_index);
 
         let sort_refs: Vec<&str> = query.sort.iter().map(String::as_str).collect();
-
         let mut search_builder = index.search();
         search_builder.with_query(&query.q);
 
         if let Some(filter) = &query.filter {
             search_builder.with_filter(filter);
         }
-
         if !sort_refs.is_empty() {
             search_builder.with_sort(&sort_refs);
         }
-
         if let Some(limit) = query.limit {
             search_builder.with_limit(limit);
         }
-
         if let Some(offset) = query.offset {
             search_builder.with_offset(offset);
         }
 
-        let search_results = search_builder
-            .execute::<Value>()
+        let search_results = tokio::time::timeout(self.timeout(), search_builder.execute::<Value>())
             .await
+            .map_err(|_| Error::string("Meilisearch search timed out"))?
             .map_err(|e| Error::string(&format!("Meilisearch search failed: {e}")))?;
 
         let hits: Vec<Value> = search_results.hits.into_iter().map(|h| h.result).collect();

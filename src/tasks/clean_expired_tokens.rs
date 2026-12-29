@@ -1,10 +1,11 @@
 //! # 清理过期 Token 命令行与定时任务
 //!
 //! 提供 `cargo loco task clean_expired_tokens` 任务，
-//! 用于清理数据库中已过期的密码重置 Token 与 OTP 登录验证码。
+//! 用于定期清理数据库中已过期的会话 (`session`) 与验证凭据 (`verification`: OTP、失败计数、OAuth State、2FA Challenge)。
 
-use crate::models::session::Session;
 use loco_rs::prelude::*;
+
+use crate::models::{session::Session, verification::Verification};
 
 /// 清理过期 Token 任务
 pub struct CleanExpiredTokens;
@@ -15,14 +16,19 @@ impl Task for CleanExpiredTokens {
     fn task(&self) -> TaskInfo {
         TaskInfo {
             name: "clean_expired_tokens".to_string(),
-            detail: "定期清理数据库中已过期的会话与验证 Token".to_string(),
+            detail: "定期清理数据库中已过期的会话与验证凭据".to_string(),
         }
     }
 
     /// 执行清理逻辑
     async fn run(&self, app_context: &AppContext, _vars: &task::Vars) -> Result<()> {
-        let cleaned_count = Session::delete_expired(&app_context.db).await?;
-        tracing::info!(cleaned_count, "Successfully executed clean_expired_tokens task");
+        let cleaned_sessions = Session::delete_expired(&app_context.db).await?;
+        let cleaned_verifications = Verification::clean_expired(&app_context.db).await?;
+        tracing::info!(
+            cleaned_sessions,
+            cleaned_verifications,
+            "Successfully executed clean_expired_tokens task"
+        );
         Ok(())
     }
 }

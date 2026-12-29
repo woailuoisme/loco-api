@@ -1,38 +1,25 @@
 //! # 仿 Laravel Scout 全文搜索引擎模块
 //!
-//! 提供强类型 `Searchable` 模版接口、Meilisearch 驱动实现、支持 Fluent API 查询构造器 (`ScoutBuilder`)，
-//! 以及基于 Loco Background Worker 的异步队列延迟索引更新。
+//! 提供强类型 `Searchable` 接口、Meilisearch 驱动与 Fluent 查询构造器 (`ScoutBuilder`)。
+//! 后台队列入列请直接调用 `crate::workers::scout::ScoutWorker::perform_later`，保持 `common` 层无反向依赖。
 //!
-//! ## 示例 (Example)
+//! ## 示例
 //! ```rust,ignore
-//! use locos::common::scout::{Searchable, ScoutBuilder};
+//! use locos::common::scout::{Scout, ScoutBuilder, Searchable};
 //! use serde_json::json;
 //!
-//! pub struct Article {
-//!     pub id: i64,
-//!     pub title: String,
-//! }
-//!
 //! impl Searchable for Article {
-//!     fn searchable_as(&self) -> String {
-//!         "articles".to_string()
-//!     }
-//!     fn get_searchable_key(&self) -> String {
-//!         self.id.to_string()
-//!     }
-//!     fn to_searchable_array(&self) -> serde_json::Value {
-//!         json!({ "id": self.id, "title": self.title })
+//!     fn searchable_as(&self) -> &'static str { "articles" }
+//!     fn get_searchable_key(&self) -> String { self.id.to_string() }
+//!     fn to_searchable_value(&self) -> loco_rs::Result<serde_json::Value> {
+//!         Ok(json!({ "id": self.id, "title": self.title }))
 //!     }
 //! }
 //!
-//! // 1. 同步更新索引
-//! article.searchable(&ctx).await?;
-//!
-//! // 2. Fluent 全文检索与 ORM 还原
+//! Scout::searchable(&ctx, &article).await?;
 //! let articles = ScoutBuilder::new(&ctx, "articles")
 //!     .query("Rust")
-//!     .filter("status = 'published'")
-//!     .get_models::<ArticleEntity>(&ctx, &db)
+//!     .get_models::<ArticleEntity>(&ctx.db)
 //!     .await?;
 //! ```
 
@@ -46,16 +33,23 @@ pub use config::MeilisearchConfig;
 pub use engines::MeilisearchEngine;
 pub use traits::{Engine, Searchable};
 
-use loco_rs::prelude::*;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
-/// 为实现了 `Searchable` 的结构体或模型提供静态/实例级别的实用扩展方法
+use loco_rs::prelude::*;
+use serde_json::Value;
+
+/// 全文检索同步操作入口
 pub struct Scout;
 
 impl Scout {
-    /// 从 AppContext 解析 Meilisearch 配置并创建引擎（配置缺失时返回统一错误）
-    fn engine_from_ctx(ctx: &AppContext) -> Result<MeilisearchEngine> {
+    /// 从 `shared_store` 或配置获取 `MeilisearchEngine`
+    fn engine_from_ctx(ctx: &AppContext) -> Result<Arc<MeilisearchEngine>> {
+        if let Some(engine) = ctx.shared_store.get::<Arc<MeilisearchEngine>>() {
+            return Ok(engine);
+        }
         let config = MeilisearchConfig::from_ctx(ctx).ok_or_else(|| Error::string("Meilisearch config is not set"))?;
-        MeilisearchEngine::new(config)
+        Ok(Arc::new(MeilisearchEngine::new(config)?))
     }
 
     /// 同步/异步更新单个模型记录至 Meilisearch 索引
@@ -66,20 +60,22 @@ impl Scout {
         Ok(())
     }
 
-    /// 批量更新模型记录数组至 Meilisearch 索引
+    /// 按目标索引名分组批量更新模型记录至 Meilisearch（兼容混合索引切片）
     pub async fn searchable_batch<T: Searchable>(ctx: &AppContext, models: &[T]) -> Result<()> {
         if models.is_empty() {
             return Ok(());
         }
-
         let engine = Self::engine_from_ctx(ctx)?;
-        let index_name = models[0].searchable_as();
-        let mut docs = Vec::with_capacity(models.len());
+        let mut grouped: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
         for m in models {
-            docs.push(m.to_searchable_value()?);
+            grouped
+                .entry(m.searchable_as())
+                .or_default()
+                .push(m.to_searchable_value()?);
         }
-
-        engine.update(index_name, &docs).await?;
+        for (index_name, docs) in grouped {
+            engine.update(index_name, &docs).await?;
+        }
         Ok(())
     }
 
@@ -88,30 +84,6 @@ impl Scout {
         let engine = Self::engine_from_ctx(ctx)?;
         let key = model.get_searchable_key();
         engine.delete(model.searchable_as(), &[&key]).await?;
-        Ok(())
-    }
-
-    /// 将索引更新入列推送至 Loco Background Worker 进行后台延迟分发
-    pub async fn searchable_queued<T: Searchable + ?Sized>(ctx: &AppContext, model: &T) -> Result<()> {
-        let job_args = crate::workers::scout::ScoutJobArgs {
-            action: crate::workers::scout::ScoutAction::Update,
-            index_name: model.searchable_as().to_string(),
-            key: model.get_searchable_key(),
-            document: Some(model.to_searchable_value()?),
-        };
-        crate::workers::scout::ScoutWorker::perform_later(ctx, job_args).await?;
-        Ok(())
-    }
-
-    /// 将索引删除入列推送至 Loco Background Worker
-    pub async fn unsearchable_queued<T: Searchable + ?Sized>(ctx: &AppContext, model: &T) -> Result<()> {
-        let job_args = crate::workers::scout::ScoutJobArgs {
-            action: crate::workers::scout::ScoutAction::Delete,
-            index_name: model.searchable_as().to_string(),
-            key: model.get_searchable_key(),
-            document: None,
-        };
-        crate::workers::scout::ScoutWorker::perform_later(ctx, job_args).await?;
         Ok(())
     }
 }

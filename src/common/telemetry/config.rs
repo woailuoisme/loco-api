@@ -6,6 +6,8 @@
 use loco_rs::app::AppContext;
 use serde::{Deserialize, Serialize};
 
+use crate::common::{config::load_setting, consts::app::APP_NAME};
+
 /// OpenTelemetry 核心配置
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct OtelConfig {
@@ -13,11 +15,11 @@ pub struct OtelConfig {
     #[serde(default)]
     pub enabled: bool,
 
-    /// OTLP HTTP 导出端点 (默认 "http://127.0.0.1:4318")
+    /// OTLP HTTP 导出基地址或完整端点 (默认 "http://127.0.0.1:4318")
     #[serde(default = "default_endpoint")]
     pub endpoint: String,
 
-    /// 服务名称 (默认 "loco-api")
+    /// 服务名称 (默认 `consts::app::APP_NAME`)
     #[serde(default = "default_service_name")]
     pub service_name: String,
 
@@ -35,7 +37,7 @@ fn default_endpoint() -> String {
 }
 
 fn default_service_name() -> String {
-    "loco-api".to_string()
+    APP_NAME.to_string()
 }
 
 fn default_sample_ratio() -> f64 {
@@ -59,10 +61,20 @@ impl Default for OtelConfig {
 }
 
 impl OtelConfig {
-    /// 从 Loco AppContext 解析 OpenTelemetry 配置
+    /// 从 Loco AppContext 解析 OpenTelemetry 配置（解析失败时记录 warn 而非静默吞错）
+    #[must_use]
     pub fn from_ctx(ctx: &AppContext) -> Option<Self> {
-        let val = ctx.config.settings.as_ref()?.get("opentelemetry")?.clone();
+        load_setting(ctx, "opentelemetry")
+    }
 
-        serde_json::from_value(val).ok()
+    /// 规范化 OTLP HTTP 信号端点（`opentelemetry-otlp 0.33` 代码级 `with_endpoint` 不会自动补全路径）
+    #[must_use]
+    pub fn signal_endpoint(&self, signal_path: &str) -> String {
+        let base = self.endpoint.trim().trim_end_matches('/');
+        if base.ends_with(signal_path) {
+            base.to_string()
+        } else {
+            format!("{base}{signal_path}")
+        }
     }
 }

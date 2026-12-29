@@ -16,7 +16,7 @@
           <tr>
             <td style="background-color: #0f172a; padding: 28px 32px; text-align: left;">
               <span style="font-size: 20px; font-weight: 700; color: #ffffff; letter-spacing: -0.5px;">
-                {{ app_name | default(value='Loco') }}
+                {{ app_name | default(value='Loco') | escape }}
               </span>
             </td>
           </tr>
@@ -29,7 +29,7 @@
               </h1>
               
               <p style="margin: 0 0 16px 0; font-size: 15px; line-height: 1.6; color: #475569;">
-                尊敬的 <strong>{{ name }}</strong>，欢迎加入 <strong>{{ app_name | default(value='Loco') }}</strong>！
+                尊敬的 <strong>{{ name | escape }}</strong>，欢迎加入 <strong>{{ app_name | default(value='Loco') | escape }}</strong>！
               </p>
               
               <p style="margin: 0 0 28px 0; font-size: 15px; line-height: 1.6; color: #475569;">
@@ -40,8 +40,8 @@
               <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin: 0 0 28px 0;">
                 <tr>
                   <td align="center" style="border-radius: 8px; background-color: #2563eb;">
-                    <a href="{{host}}/api/auth/verify/{{verifyToken}}" target="_blank" style="display: inline-block; padding: 14px 28px; font-size: 15px; font-weight: 600; color: #ffffff; text-decoration: none; border-radius: 8px; background-color: #2563eb;">
-                      验证我的电子邮箱
+                    <a href="{{ host | escape }}/verify-email" target="_blank" style="display: inline-block; padding: 14px 28px; font-size: 15px; font-weight: 600; color: #ffffff; text-decoration: none; border-radius: 8px; background-color: #2563eb;">
+                      前往验证电子邮箱
                     </a>
                   </td>
                 </tr>
@@ -50,7 +50,7 @@
               <!-- Safety Warning Box -->
               <div style="background-color: #f8fafc; border-left: 4px solid #3b82f6; padding: 14px 16px; border-radius: 4px; margin-bottom: 24px;">
                 <p style="margin: 0; font-size: 13px; line-height: 1.5; color: #64748b;">
-                  🔒 <strong>安全提示：</strong> 此验证链接在 24 小时内有效。如果您从未注册过账号，请直接忽略本邮件。
+                  🔒 <strong>安全提示：</strong> 请在验证页面输入您的邮箱验证码（有效期 {{ ttl_minutes | default(value=5) }} 分钟）。如果您从未注册过账号，请直接忽略本邮件。
                 </p>
               </div>
 
@@ -59,8 +59,8 @@
                 如果按钮无法点击，请复制下方链接到浏览器中打开：
               </p>
               <p style="margin: 0; font-size: 12px; line-height: 1.4; word-break: break-all;">
-                <a href="{{host}}/api/auth/verify/{{verifyToken}}" style="color: #2563eb; text-decoration: underline;">
-                  {{host}}/api/auth/verify/{{verifyToken}}
+                <a href="{{ host | escape }}/verify-email" style="color: #2563eb; text-decoration: underline;">
+                  {{ host | escape }}/verify-email
                 </a>
               </p>
             </td>
@@ -70,8 +70,8 @@
           <tr>
             <td style="background-color: #f8fafc; padding: 20px 32px; border-top: 1px solid #f1f5f9; text-align: center;">
               <p style="margin: 0; font-size: 12px; color: #94a3b8; line-height: 1.5;">
-                本邮件由 {{ app_name | default(value='Loco') }} 系统自动发送，请勿直接回复。<br>
-                &copy; {{ app_name | default(value='Loco') }}. All rights reserved.
+                本邮件由 {{ app_name | default(value='Loco') | escape }} 系统自动发送，请勿直接回复。<br>
+                &copy; {{ app_name | default(value='Loco') | escape }}. All rights reserved.
               </p>
             </td>
           </tr>

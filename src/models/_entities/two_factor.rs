@@ -7,11 +7,13 @@ use serde::{Deserialize, Serialize};
 #[sea_orm(table_name = "two_factor")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
-    pub id: String,
+    pub id: Uuid,
     #[sea_orm(unique)]
-    pub user_id: String,
+    pub user_id: Uuid,
+    #[sea_orm(column_type = "Text")]
     pub secret: String,
-    pub backup_codes: String,
+    #[sea_orm(column_type = "JsonBinary")]
+    pub backup_codes: Json,
     pub verified: bool,
     pub failed_verification_count: i32,
     pub locked_until: Option<DateTimeWithTimeZone>,

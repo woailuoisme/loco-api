@@ -42,16 +42,18 @@ where
         T::column_widths().as_deref(),
     )?;
 
+    let max_rows_per_sheet = options.max_rows_per_sheet.clamp(1, 1_048_575) as u32;
+    let chunk_size = options.chunk_size.max(1);
     let mut page = 1usize;
     loop {
-        let chunk = fetch_chunk(page, options.chunk_size)?;
+        let chunk = fetch_chunk(page, chunk_size)?;
         if chunk.is_empty() {
             break;
         }
 
         for item in chunk {
             // 判断是否需要自动分 Sheet
-            if current_sheet_row_idx >= options.max_rows_per_sheet as u32 {
+            if current_sheet_row_idx >= max_rows_per_sheet {
                 sheet_count += 1;
                 current_worksheet = engine::init_worksheet(
                     &mut workbook,

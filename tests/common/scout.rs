@@ -65,17 +65,18 @@ fn test_search_result_extract_ids() {
     };
 
     let ids = res.extract_ids();
-    assert_eq!(ids, vec![101, 102, 103]);
+    assert_eq!(ids, vec!["101", "102", "103"]);
 }
 
 #[test]
 fn test_meilisearch_config_prefix() {
     let cfg = MeilisearchConfig {
         host: "http://localhost:7700".to_string(),
-        api_key: Some("secret_key".to_string()),
+        api_key: None,
         index_prefix: Some("dev_".to_string()),
         timeout_sec: 10,
-    };
+    }
+    .with_api_key("secret_key");
 
     assert_eq!(cfg.prefixed_index("users"), "dev_users");
     assert_eq!(cfg.prefixed_index("posts"), "dev_posts");

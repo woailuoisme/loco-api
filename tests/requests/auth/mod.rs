@@ -3,7 +3,7 @@
 // 说明：测试模块通过 `mod xxx;` 声明即可被 cargo test 发现，无需 pub。
 mod admin;
 mod jwt;
-mod magic_link;
+mod member;
 mod oauth2;
 mod organization;
 mod otp;

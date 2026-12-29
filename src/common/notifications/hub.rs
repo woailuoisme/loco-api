@@ -17,6 +17,8 @@ pub struct NotificationHub;
 impl NotificationHub {
     /// 同步立即发送多渠道通知
     ///
+    /// 异步入列请直接调用 `crate::workers::notification::NotificationWorker::enqueue`。
+    ///
     /// # Errors
     ///
     /// 当任一指定通道发送失败时返回 `Result`
@@ -26,19 +28,6 @@ impl NotificationHub {
         T: Notification + ?Sized,
     {
         NotificationManager::send(ctx, notifiable, notification).await
-    }
-
-    /// 异步将通知推入 Background Worker 队列削峰执行
-    ///
-    /// # Errors
-    ///
-    /// 当推入队列失败时返回 `Result`
-    pub async fn send_async<N, T>(ctx: &AppContext, notifiable: &N, notification: &T) -> Result<()>
-    where
-        N: Notifiable + ?Sized,
-        T: Notification + ?Sized,
-    {
-        NotificationManager::send_queued(ctx, notifiable, notification).await
     }
 
     /// 发送注册欢迎与邮箱验证邮件

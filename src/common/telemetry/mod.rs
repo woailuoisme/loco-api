@@ -15,14 +15,16 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use loco_rs::{Result, app::AppContext};
-use opentelemetry::trace::TraceContextExt;
+use loco_rs::{
+    Result,
+    app::{AppContext, Hooks},
+    logger::Format,
+};
 use opentelemetry_sdk::{
     logs::SdkLoggerProvider, metrics::SdkMeterProvider, propagation::TraceContextPropagator, trace::SdkTracerProvider,
 };
 pub use propagator::{HeaderExtractor, HeaderInjector};
-use tracing_opentelemetry::OpenTelemetrySpanExt;
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 
 pub use config::OtelConfig;
 pub use meter::{HTTP_METRICS, HttpMetrics};
@@ -32,96 +34,87 @@ static METER_PROVIDER: OnceLock<SdkMeterProvider> = OnceLock::new();
 static LOGGER_PROVIDER: OnceLock<SdkLoggerProvider> = OnceLock::new();
 static IS_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
-/// 检查当前应用进程是否已激活 OpenTelemetry 遥测导出
-pub fn is_enabled() -> bool {
-    IS_INITIALIZED.load(Ordering::Acquire)
-}
-
-/// 获取当前处于活动状态的 OpenTelemetry Trace ID（32 位十六进制字符串）
-pub fn current_trace_id() -> Option<String> {
-    let span = tracing::Span::current();
-    let cx = span.context();
-    let span_ref = cx.span();
-    let span_ctx = span_ref.span_context();
-    if span_ctx.is_valid() {
-        Some(format!("{:032x}", span_ctx.trace_id()))
-    } else {
-        None
-    }
-}
-
-/// 初始化 OpenTelemetry 遥测管线 (Traces, Metrics, Logs)
+/// 初始化 OpenTelemetry 遥测管线 (Traces, Metrics, Logs)。
 ///
-/// 若配置未开启 (`enabled == false`) 或未配置，返回 `Ok(false)` 允许 Loco 使用默认控制台日志。
-/// 若成功初始化三位一体遥测，返回 `Ok(true)` 接管系统的日志与追踪。
-pub fn init(ctx: &AppContext) -> Result<bool> {
+/// 泛型化 `H: Hooks` 以消除对 `crate::app::App` 的反向依赖。
+pub fn init<H: Hooks>(ctx: &AppContext) -> Result<bool> {
     let Some(config) = OtelConfig::from_ctx(ctx) else {
         return Ok(false);
     };
-
     if !config.enabled {
         return Ok(false);
     }
 
-    // 1. 设置全局 W3C TraceContext 传播器
     opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
 
-    // 2. 初始化 TracerProvider 与 Tracer
+    // 订阅者尚未初始化，初始化失败时通过 stderr 输出避免告警丢失
     let (tracer_provider, tracer) = match tracer::init_tracer_provider(&config) {
         Ok(res) => res,
         Err(err) => {
-            tracing::warn!("Failed to initialize OpenTelemetry TracerProvider: {err}");
+            eprintln!("WARN: Failed to initialize OpenTelemetry TracerProvider: {err}");
             return Ok(false);
         }
     };
 
-    // 3. 初始化 MeterProvider
     let meter_provider = match meter::init_meter_provider(&config) {
         Ok(res) => res,
         Err(err) => {
-            tracing::warn!("Failed to initialize OpenTelemetry MeterProvider: {err}");
+            eprintln!("WARN: Failed to initialize OpenTelemetry MeterProvider: {err}");
+            let _ = tracer_provider.shutdown();
             return Ok(false);
         }
     };
 
-    // 4. 初始化 LoggerProvider 与 Tracing Bridge
     let (logger_provider, log_bridge) = match logger::init_logger_provider(&config) {
         Ok(res) => res,
         Err(err) => {
-            tracing::warn!("Failed to initialize OpenTelemetry LoggerProvider: {err}");
+            eprintln!("WARN: Failed to initialize OpenTelemetry LoggerProvider: {err}");
+            let _ = tracer_provider.shutdown();
+            let _ = meter_provider.shutdown();
             return Ok(false);
         }
     };
 
-    // 5. 设置全局 Provider
-    opentelemetry::global::set_tracer_provider(tracer_provider.clone());
-    opentelemetry::global::set_meter_provider(meter_provider.clone());
+    let filter =
+        loco_rs::logger::init_env_filter::<H>(ctx.config.logger.override_filter.as_ref(), &ctx.config.logger.level);
 
-    // 6. 保存全局引用以便在 on_shutdown 时刷新
-    let _ = TRACER_PROVIDER.set(tracer_provider);
-    let _ = METER_PROVIDER.set(meter_provider);
-    let _ = LOGGER_PROVIDER.set(logger_provider);
+    let fmt_layer = match ctx.config.logger.format {
+        Format::Json => tracing_subscriber::fmt::layer().with_target(true).json().boxed(),
+        Format::Pretty => tracing_subscriber::fmt::layer().with_target(true).pretty().boxed(),
+        Format::Compact => tracing_subscriber::fmt::layer().with_target(true).compact().boxed(),
+    };
 
-    // 7. 组装 tracing_subscriber Registry (严格遵循 Loco 声明式过滤器约定)
-    let filter = loco_rs::logger::init_env_filter::<crate::app::App>(
-        ctx.config.logger.override_filter.as_ref(),
-        &ctx.config.logger.level,
-    );
-
-    let fmt_layer = tracing_subscriber::fmt::layer().with_target(true).compact();
-
-    let tracer_layer = tracing_opentelemetry::layer().with_tracer(tracer);
+    // 阻止 OTel/HTTP exporter 内部日志经 OpenTelemetryTracingBridge 形成自反馈循环
+    let bridge_filter = tracing_subscriber::filter::FilterFn::new(|meta| {
+        let target = meta.target();
+        !target.starts_with("opentelemetry")
+            && !target.starts_with("reqwest")
+            && !target.starts_with("hyper")
+            && !target.starts_with("h2")
+    });
 
     let registry = tracing_subscriber::registry()
         .with(filter)
         .with(fmt_layer)
-        .with(tracer_layer)
-        .with(log_bridge);
+        .with(tracing_opentelemetry::layer().with_tracer(tracer))
+        .with(log_bridge.with_filter(bridge_filter));
 
     if let Err(err) = registry.try_init() {
-        tracing::warn!("Tracing subscriber already initialized or failed: {err}");
+        eprintln!("WARN: Tracing subscriber already initialized or failed: {err}");
+        let _ = tracer_provider.shutdown();
+        let _ = meter_provider.shutdown();
+        let _ = logger_provider.shutdown();
         return Ok(false);
     }
+
+    // 仅在订阅者注册成功后绑定全局 Provider 与 HTTP_METRICS
+    meter::register_http_metrics(&meter_provider);
+    opentelemetry::global::set_tracer_provider(tracer_provider.clone());
+    opentelemetry::global::set_meter_provider(meter_provider.clone());
+
+    let _ = TRACER_PROVIDER.set(tracer_provider);
+    let _ = METER_PROVIDER.set(meter_provider);
+    let _ = LOGGER_PROVIDER.set(logger_provider);
 
     IS_INITIALIZED.store(true, Ordering::Release);
     tracing::info!(
@@ -135,24 +128,17 @@ pub fn init(ctx: &AppContext) -> Result<bool> {
 
 /// 优雅停机并冲刷所有遥测缓冲数据
 pub fn shutdown() {
-    if !is_enabled() {
+    if !IS_INITIALIZED.load(Ordering::Acquire) {
         return;
     }
-
-    // 冲刷 Tracer 缓冲
     if let Some(tp) = TRACER_PROVIDER.get() {
         let _ = tp.shutdown();
     }
-
-    // 冲刷 Meter 缓冲
     if let Some(mp) = METER_PROVIDER.get() {
         let _ = mp.shutdown();
     }
-
-    // 冲刷 Logger 缓冲
     if let Some(lp) = LOGGER_PROVIDER.get() {
         let _ = lp.shutdown();
     }
-
     IS_INITIALIZED.store(false, Ordering::Release);
 }

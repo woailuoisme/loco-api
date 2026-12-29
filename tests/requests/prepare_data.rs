@@ -1,6 +1,6 @@
 use axum::http::{HeaderName, HeaderValue};
 use loco_rs::{TestServer, app::AppContext};
-use locos::{dtos::auth::AuthSessionResource, models::user};
+use locos::{dtos::auth::AuthResource, models::user};
 
 #[allow(dead_code)]
 const USER_EMAIL: &str = "test@loco.com";
@@ -30,9 +30,9 @@ pub(crate) async fn init_user_login_with_email(request: &TestServer, ctx: &AppCo
         "password": USER_PASSWORD
     });
 
-    let response = request.post("/v1/users").json(&register_payload).await;
+    let response = request.post("/v1/auth/sign-up/email").json(&register_payload).await;
 
-    let res: AuthSessionResource = serde_json::from_str(&response.text()).unwrap();
+    let res: AuthResource = serde_json::from_str(&response.text()).unwrap();
 
     LoggedInUser {
         user: user::User::find_by_email(&ctx.db, email).await.unwrap().unwrap(),

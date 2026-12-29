@@ -10,7 +10,7 @@ logger:
   # 日志格式: compact, pretty, json
   format: compact
   # 覆盖日志过滤器 (屏蔽启动时冗长的路由与中间件注册日志，亦可通过 LOGGER_OVERRIDE_FILTER 覆写)
-  override_filter: <%= get_env(name="LOGGER_OVERRIDE_FILTER", default="info,loco_rs::controller::app_routes=warn") %>
+  override_filter: <%= get_env(name="LOGGER_OVERRIDE_FILTER", default="info,loco_rs::controller::app_routes=warn,opentelemetry=warn,reqwest=warn,hyper=warn,h2=warn") %>
   # Loco 原生文件追加器 (File Appender) 配置
   file_appender:
     enable: true
@@ -44,14 +44,20 @@ server:
         - "http://localhost:5173"
         - "http://127.0.0.1:3000"
         - "http://127.0.0.1:5173"
+      allow_credentials: true
       allow_headers:
         - "content-type"
         - "authorization"
         - "accept"
+        - "x-better-auth-challenge"
+        - "x-request-id"
+        - "idempotency-key"
+        - "traceparent"
       allow_methods:
         - "GET"
         - "POST"
         - "PUT"
+        - "PATCH"
         - "DELETE"
         - "OPTIONS"
 
@@ -128,12 +134,12 @@ storage:
   bucket: <%= get_env(name="AWS_BUCKET", default="default") %>
   region: <%= get_env(name="AWS_DEFAULT_REGION", default="garage") %>
   endpoint: <%= get_env(name="AWS_ENDPOINT", default="http://127.0.0.1:3900") %>
-  access_key_id: <%= get_env(name="AWS_ACCESS_KEY_ID", default="GKfd16f76e81fb861a868a01b9b19452ad") %>
-  secret_access_key: <%= get_env(name="AWS_SECRET_ACCESS_KEY", default="18d5eda476ff7fb88f0bec38eae3a5e468020ae6dfc610defe2f3f72a65c4339") %>
+  access_key_id: <%= get_env(name="AWS_ACCESS_KEY_ID", default="dev_s3_access_key_placeholder") %>
+  secret_access_key: <%= get_env(name="AWS_SECRET_ACCESS_KEY", default="dev_s3_secret_key_placeholder") %>
 
 # 6. 数据库配置 (Database - PostgreSQL)
 database:
-  uri: <%= get_env(name="DB_URL", default="postgres://postgres:598f18a1c99d539ced6631add2b428b3@127.0.0.1:5432/loco_api_development") %>
+  uri: <%= get_env(name="DB_URL", default="postgres://postgres:postgres@127.0.0.1:5432/loco_api_development") %>
   enable_logging: false
   connect_timeout: <%= get_env(name="DB_CONNECT_TIMEOUT", default="500") %>
   idle_timeout: <%= get_env(name="DB_IDLE_TIMEOUT", default="500") %>
@@ -149,8 +155,8 @@ database:
 # 7. 身份认证与安全配置 (Authentication & JWT)
 auth:
   jwt:
-    # 用于 JWT 签名与验证的私钥
-    secret: <%= get_env(name="JWT_SECRET", default="2fvHIG7oiTi0dlVeYkqjchange_me_jwt_secret_64_hex_chars") %>
+    # 用于 JWT 签名与验证的私钥（开发环境占位符，至少 32 字节；真实环境请在 .env 注入 JWT_SECRET）
+    secret: <%= get_env(name="JWT_SECRET", default="dev_only_jwt_secret_replace_me_in_env_0123456789abcdef0123456789") %>
     # Token 过期时间 (秒，例如 604800 表示 7 天)
     expiration: <%= get_env(name="JWT_TTL", default="604800") %>
 
@@ -188,12 +194,15 @@ settings:
       host: "<%= get_env(name='MEILISEARCH_HOST', default='http://localhost:7700') %>"
       key: "<%= get_env(name='MEILISEARCH_KEY', default='') %>"
       prefix: "<%= get_env(name='MEILISEARCH_INDEX_PREFIX', default='loco_') %>"
-  system:
-    machine_id: <%= get_env(name="MACHINE_ID", default="1") %>
+  proxy:
+    trusted_hops: <%= get_env(name="PROXY_TRUSTED_HOPS", default="1") %>
+    trust_cf_connecting_ip: <%= get_env(name="PROXY_TRUST_CF_CONNECTING_IP", default="false") %>
+  openapi:
+    enabled: <%= get_env(name="OPENAPI_ENABLED", default="true") %>
   centrifugo:
     api_endpoint: "<%= get_env(name='CENTRIFUGO_API_ENDPOINT', default='http://localhost:48000/api') %>"
-    api_key: "<%= get_env(name='CENTRIFUGO_API_KEY', default='aef5a17a-fdeb-48aa-b2c1-d490c62ff950') %>"
-    token_hmac_secret: "<%= get_env(name='CENTRIFUGO_TOKEN_HMAC_SECRET', default='768583f3-7205-4b36-aea3-32ca8dea4914') %>"
+    api_key: "<%= get_env(name='CENTRIFUGO_API_KEY', default='') %>"
+    token_hmac_secret: "<%= get_env(name='CENTRIFUGO_TOKEN_HMAC_SECRET', default='') %>"
     token_audience: "<%= get_env(name='CENTRIFUGO_TOKEN_AUDIENCE', default='centrifugo') %>"
     ws_url: "<%= get_env(name='CENTRIFUGO_WS_URL', default='ws://localhost:48000/connection/websocket') %>"
     token_ttl_secs: <%= get_env(name="CENTRIFUGO_TOKEN_TTL_SECS", default="86400") %>
@@ -204,7 +213,7 @@ settings:
     sample_ratio: <%= get_env(name="OTEL_TRACES_SAMPLER_ARG", default="1.0") %>
     export_timeout_secs: <%= get_env(name="OTEL_EXPORT_TIMEOUT_SECS", default="3") %>
 
-# 11. 定时任务调度器配置 (Scheduler)
+# 10. 定时任务调度器配置 (Scheduler)
 scheduler:
   output: stdout
   jobs:

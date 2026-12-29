@@ -88,7 +88,9 @@ pub fn init_worksheet<'a>(
         format!("{base_sheet_name}_{sheet_no}")
     };
 
-    let _ = worksheet.set_name(&name);
+    if let Err(err) = worksheet.set_name(&name) {
+        tracing::warn!(sheet = %name, error = %err, "设置 Excel 工作表名称失败");
+    }
 
     // 写入表头 (Header Row)
     write_header_row(worksheet, headings, header_format)?;
@@ -96,14 +98,19 @@ pub fn init_worksheet<'a>(
     // 配置自定义列宽
     if let Some(widths) = column_widths {
         for (col_idx, width) in widths.iter().enumerate() {
-            let _ = worksheet.set_column_width(col_idx as u16, *width);
+            if let Err(err) = worksheet.set_column_width(col_idx as u16, *width) {
+                tracing::warn!(col_idx, width = *width, error = %err, "设置 Excel 列宽失败");
+            }
         }
     }
 
     Ok(worksheet)
 }
 
-/// 将单个单元格数据写入指定的 Worksheet 坐标
+/// 单个整数安全精确表示上界（IEEE 754 `f64` 精确整数范围 `±2^53`）
+const MAX_EXACT_JS_INT: u64 = 9_007_199_254_740_991;
+
+/// 将单个单元格数据写入指定的 Worksheet 坐标（大整数自动转字符串防止 Excel IEEE 754 精度丢失）
 pub fn write_cell(
     worksheet: &mut Worksheet,
     row_idx: u32,
@@ -113,7 +120,14 @@ pub fn write_cell(
 ) -> Result<(), Error> {
     let res = match cell_value {
         CellValue::String(s) => worksheet.write_string_with_format(row_idx, col_idx, &s, &styles.data_format),
+        CellValue::Int(n) if n.unsigned_abs() > MAX_EXACT_JS_INT => {
+            worksheet.write_string_with_format(row_idx, col_idx, n.to_string(), &styles.data_format)
+        }
         CellValue::Int(n) => worksheet.write_number_with_format(row_idx, col_idx, n as f64, &styles.data_format),
+        CellValue::UInt(n) if n > MAX_EXACT_JS_INT => {
+            worksheet.write_string_with_format(row_idx, col_idx, n.to_string(), &styles.data_format)
+        }
+        CellValue::UInt(n) => worksheet.write_number_with_format(row_idx, col_idx, n as f64, &styles.data_format),
         CellValue::Float(f) => worksheet.write_number_with_format(row_idx, col_idx, f, &styles.data_format),
         CellValue::Bool(b) => worksheet.write_boolean_with_format(row_idx, col_idx, b, &styles.data_format),
         CellValue::Date(d) => worksheet.write_date_with_format(row_idx, col_idx, d, &styles.date_format),

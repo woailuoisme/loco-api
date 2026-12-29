@@ -27,6 +27,11 @@ name = "locos"
 path = "src/bin/main.rs"
 required-features = []
 
+[features]
+default = []
+# 仅脚手架开发期需要代码生成器：`cargo run --features generators -- generate ...`
+generators = ["loco-rs/generators"]
+
 [dependencies]
 # 1. 框架与运行时
 loco-rs = { workspace = true, features = [
@@ -40,7 +45,6 @@ loco-rs = { workspace = true, features = [
   "with-db",
   "db-postgres",
   "compression",
-  "generators",
   "mailer",
 ] }
 tokio = { version = "1.54", default-features = false, features = [
@@ -55,7 +59,7 @@ tokio = { version = "1.54", default-features = false, features = [
 axum = { version = "0.8", features = ["multipart", "macros"] }
 tokio-util = { version = "0.7" }
 async-trait = { version = "0.1" }
-governor = { version = "0.10", features = ["jitter", "quanta"] }
+governor = { version = "0.10", features = ["quanta"] }
 tower_governor = { version = "0.8", features = ["tracing"] }
 totp-rs = { version = "6.0", features = ["otpauth", "gen_secret"] }
 url = { version = "2" }
@@ -94,7 +98,7 @@ chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1.29", features = ["v4", "v7", "serde"] }
 secrecy = { version = "0.10.3", features = ["serde"] }
 base64 = { version = "0.23" }
-rand = { version = "0.10", features = ["serde"] }
+rand = { version = "0.10" }
 rust-i18n = { version = "4.2.4" }
 sha2 = { version = "0.11" }
 hmac = { version = "0.13" }
@@ -126,8 +130,8 @@ opentelemetry-appender-tracing = { version = "0.33", default-features = false, f
 opentelemetry-semantic-conventions = { version = "0.33" }
 
 # 7. 表格、图像与二维码 (src/common)
-calamine = { version = "0.40", features = ["chrono"] }
-rust_xlsxwriter = { version = "0.106", features = [
+calamine = { version = "0.41", features = ["chrono"] }
+rust_xlsxwriter = { version = "0.107", features = [
   "constant_memory",
   "chrono",
   "serde",
@@ -162,8 +166,8 @@ tower = { version = "0.5", features = ["util"] }
 lto = "thin"           # 轻量跨 crate 内联，兼顾运行性能与 CI 构建速度
 strip = "debuginfo"    # 剥离调试符号，缩小体积同时保留基本符号名
 
-# 特性构建（`cargo xtask app-dev`）：按 release 优化，但多核并行 + 增量编译，
-# 构建从一分半降到几秒。产物更大、略慢；发布产物与性能测试仍用 [profile.release]。
+# 特性构建（`cargo build --profile fast --bin locos`）：按 release 优化，但多核并行 + 增量编译，
+# 构建更快。产物更大、略慢；发布产物与性能测试仍用 [profile.release]。
 [profile.fast]
 inherits = "release"   # 在 release 基础上派生
 lto = "off"            # 关闭 LTO，避免链接期全量重算
@@ -173,5 +177,5 @@ incremental = true     # 开启增量编译，只重编改动部分
 [profile.dev]
 # 仅保留行号表：兼顾 panic 栈行号与较小的 target/debug 体积
 debug = "line-tables-only"
-# 关闭增量编译：`target/debug/incremental` 不再增长
-incremental = false
+# 保留增量编译以加快日常开发（体积可用 `just sweep` 定期清理）
+incremental = true

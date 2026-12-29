@@ -21,6 +21,9 @@ pub mod api {
     /// 所有业务资源路由统一挂载于该前缀之下 (如 `/v1/auth/*`、`/v1/files/*`)。
     /// 基础设施入口 (`/`、`/livez`、`/readyz`、`/docs` 等) 不纳入版本管理。
     pub const API_PREFIX: &str = "/v1";
+
+    /// Better Auth 兼容认证域前缀 (`"/v1/auth"`)
+    pub const AUTH_PREFIX: &str = "/v1/auth";
 }
 
 /// 存储与文件路径常量
@@ -50,9 +53,9 @@ pub mod pagination {
 pub mod openapi {
     /// 认证会话 Tag ("认证会话")：注册、登录、会话查询与吊销
     pub const TAG_SESSION: &str = "认证会话";
-    /// 登录方式 Tag ("登录方式")：验证码、魔法链接、第三方与设备授权
+    /// 登录方式 Tag ("登录方式")：验证码与第三方授权
     pub const TAG_SIGNIN: &str = "登录方式";
-    /// 多因素与密钥 Tag ("多因素与密钥")：两步验证、通行密钥与 API 密钥
+    /// 多因素与密钥 Tag ("多因素与密钥")：两步验证与 JWT/JWKS 密钥
     pub const TAG_CREDENTIALS: &str = "多因素与密钥";
     /// 组织与成员 Tag ("组织与成员")：多租户组织与成员邀请
     pub const TAG_ORG: &str = "组织与成员";
@@ -68,12 +71,22 @@ pub mod openapi {
 
 /// 用户认证与账号业务常量
 pub mod auth {
-    /// 允许接收验证码/魔术链接的邮箱域名正则 (匹配 @example.com 或 @gmail.com 结尾)
-    pub const ALLOW_EMAIL_DOMAIN_PATTERN: &str = r"@example\.com$|@gmail\.com$";
-    /// 管理员角色标识
+    /// 普通用户全局角色标识
+    pub const ROLE_USER: &str = "user";
+    /// 管理员全局角色标识
     pub const ROLE_ADMIN: &str = "admin";
     /// 组织所有者角色标识
     pub const ROLE_OWNER: &str = "owner";
+    /// 组织普通成员角色标识
+    pub const ROLE_MEMBER: &str = "member";
+    /// 邀请状态：待处理
+    pub const INVITATION_STATUS_PENDING: &str = "pending";
+    /// 邀请状态：已接受
+    pub const INVITATION_STATUS_ACCEPTED: &str = "accepted";
+    /// 邀请状态：已拒绝
+    pub const INVITATION_STATUS_REJECTED: &str = "rejected";
+    /// 邀请状态：已取消
+    pub const INVITATION_STATUS_CANCELED: &str = "canceled";
     /// JWT 访问令牌有效期 (24 小时)
     pub const JWT_EXPIRATION_SECS: usize = 60 * 60 * 24;
     /// 组织邀请有效期 (7 天)
@@ -88,18 +101,16 @@ pub mod auth {
     pub const DEVICE_CODE_TTL_SECS: i64 = 600;
     /// OTP 验证码字符长度 (6 位)
     pub const OTP_CODE_LENGTH: usize = 6;
-    /// 密码重置 Token 有效分钟数 (30 分钟)
-    pub const RESET_TOKEN_EXPIRATION_MIN: i64 = 30;
-    /// Passkey 默认 Relying Party ID (可被 config settings.auth.passkey.rp_id 覆盖)
-    pub const PASSKEY_RP_ID: &str = "localhost";
-    /// Passkey 默认 Origin (可被 config settings.auth.passkey.origin 覆盖)
-    pub const PASSKEY_ORIGIN: &str = "http://localhost:5150";
-    /// Passkey Relying Party 展示名称
-    pub const PASSKEY_RP_NAME: &str = "Locos App";
     /// OTP 校验最大连续失败次数，超过即锁定
-    pub const OTP_MAX_ATTEMPTS: i32 = 5;
+    pub const OTP_MAX_ATTEMPTS: u64 = 5;
     /// OTP 锁定时长秒数 (15 分钟)
     pub const OTP_LOCKOUT_SECS: i64 = 900;
+    /// OTP 重发冷却秒数 (60 秒)
+    pub const OTP_RESEND_COOLDOWN_SECS: i64 = 60;
+    /// 2FA 连续失败最大尝试次数
+    pub const TWO_FACTOR_MAX_ATTEMPTS: i32 = 5;
+    /// 2FA 锁定时长秒数 (15 分钟)
+    pub const TWO_FACTOR_LOCKOUT_SECS: i64 = 15 * 60;
 }
 
 /// Excel 导入导出处理常量
@@ -126,8 +137,6 @@ pub mod media {
     pub const WATERMARK_MAX_RATIO: f32 = 0.35;
     /// 水印距边缘的默认内边距（像素）
     pub const WATERMARK_PADDING: u32 = 10;
-    /// WebP 无损编码质量阈值（质量高于该值启用 lossless 编码）
-    pub const WEBP_LOSSLESS_QUALITY: u8 = 90;
 }
 
 /// 二维码生成常量
@@ -148,31 +157,12 @@ pub mod qrcode {
     pub const DEFAULT_BORDER_PADDING: u32 = 4;
 }
 
-/// 标准业务逻辑错误码常量 (范围 600 ~ 999)
-pub mod biz_code {
-    /// 最小业务错误码下限 (600)
-    pub const MIN_BIZ_CODE: u32 = 600;
-    /// 最大业务错误码上限 (999)
-    pub const MAX_BIZ_CODE: u32 = 999;
-
-    /// 通用参数非法 / 校验失败 (600)
-    pub const PARAM_INVALID: u32 = 600;
-    /// 账号已被冻结 (601)
-    pub const USER_FROZEN: u32 = 601;
-    /// 余额不足 (602)
-    pub const INSUFFICIENT_BALANCE: u32 = 602;
-    /// 验证码校验失败 (603)
-    pub const CAPTCHA_INVALID: u32 = 603;
-    /// 业务状态不允许操作 (604)
-    pub const INVALID_STATE: u32 = 604;
-    /// 频次超限 / 操作受限 (605)
-    pub const OPERATION_RESTRICTED: u32 = 605;
-}
-
 // 编译期不变量：TTL 必须为正且顺序合理（避免运行期断言被 clippy 判为常量断言）
 const _: () = assert!(auth::VERIFICATION_TTL_SECS > 0);
 const _: () = assert!(auth::OTP_TTL_SECS > 0);
 const _: () = assert!(auth::DEVICE_CODE_TTL_SECS > 0);
+const _: () = assert!(auth::OTP_MAX_ATTEMPTS > 0);
+const _: () = assert!(auth::TWO_FACTOR_MAX_ATTEMPTS > 0);
 const _: () = assert!(auth::VERIFICATION_TTL_SECS <= auth::OTP_TTL_SECS);
 
 #[cfg(test)]
@@ -180,26 +170,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_biz_codes_within_documented_range() {
-        for code in [
-            biz_code::PARAM_INVALID,
-            biz_code::USER_FROZEN,
-            biz_code::INSUFFICIENT_BALANCE,
-            biz_code::CAPTCHA_INVALID,
-            biz_code::INVALID_STATE,
-            biz_code::OPERATION_RESTRICTED,
-        ] {
-            assert!(
-                (biz_code::MIN_BIZ_CODE..=biz_code::MAX_BIZ_CODE).contains(&code),
-                "业务错误码 {code} 超出 600~999 区间"
-            );
-        }
-    }
-
-    #[test]
     fn test_auth_roles_are_lowercase_tokens() {
-        // api.md §2.1：枚举值全小写，多词用下划线
-        for role in [auth::ROLE_ADMIN, auth::ROLE_OWNER] {
+        // API.md §2.1：枚举值全小写，多词用下划线
+        for role in [auth::ROLE_USER, auth::ROLE_ADMIN, auth::ROLE_OWNER, auth::ROLE_MEMBER] {
             assert_eq!(role, role.to_lowercase());
             assert!(!role.contains(char::is_whitespace));
         }

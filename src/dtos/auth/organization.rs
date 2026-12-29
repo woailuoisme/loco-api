@@ -11,10 +11,11 @@ use super::*;
 #[derive(Debug, Clone, Deserialize, Validate, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateOrganizationRequest {
-    #[validate(length(min = 1, message = "组织名称不能为空"))]
+    #[validate(length(min = 1, max = 100, message = "Organization name is required"))]
     pub name: String,
-    #[validate(length(min = 1, message = "组织标识 slug 不能为空"))]
+    #[validate(length(min = 1, max = 100, message = "Organization slug is required"))]
     pub slug: String,
+    #[validate(custom(function = "super::validate_http_url"))]
     pub logo: Option<String>,
     pub metadata: Option<serde_json::Value>,
 }
@@ -23,8 +24,11 @@ pub struct CreateOrganizationRequest {
 #[derive(Debug, Clone, Deserialize, Validate, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateOrganizationDataRequest {
+    #[validate(length(min = 1, max = 100))]
     pub name: Option<String>,
+    #[validate(length(min = 1, max = 100))]
     pub slug: Option<String>,
+    #[validate(custom(function = "super::validate_http_url"))]
     pub logo: Option<String>,
     pub metadata: Option<serde_json::Value>,
 }
@@ -34,12 +38,16 @@ pub struct UpdateOrganizationDataRequest {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateOrganizationRequest {
     #[serde(alias = "organization_id")]
-    #[validate(length(min = 1, message = "organizationId 不能为空"))]
+    #[validate(length(min = 1, message = "organizationId is required"))]
     pub organization_id: String,
+    #[validate(length(min = 1, max = 100))]
     pub name: Option<String>,
+    #[validate(length(min = 1, max = 100))]
     pub slug: Option<String>,
+    #[validate(custom(function = "super::validate_http_url"))]
     pub logo: Option<String>,
     pub metadata: Option<serde_json::Value>,
+    #[validate(nested)]
     pub data: Option<UpdateOrganizationDataRequest>,
 }
 
@@ -61,6 +69,15 @@ pub struct SetActiveOrganizationRequest {
     pub organization_id: Option<String>,
 }
 
+/// 删除组织请求参数 [Request DTO]
+#[derive(Debug, Clone, Deserialize, Validate, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteOrganizationRequest {
+    #[serde(alias = "organization_id")]
+    #[validate(length(min = 1, message = "organizationId 不能为空"))]
+    pub organization_id: String,
+}
+
 /// 组织详情响应数据对象 [Response DTO]
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -75,13 +92,12 @@ pub struct OrganizationResource {
 
 impl From<organization::Model> for OrganizationResource {
     fn from(m: organization::Model) -> Self {
-        let metadata = m.metadata.and_then(|s| serde_json::from_str(&s).ok());
         Self {
-            id: m.id,
+            id: m.id.to_string(),
             name: m.name,
             slug: m.slug,
             logo: m.logo,
-            metadata,
+            metadata: m.metadata,
             created_at: m.created_at,
         }
     }

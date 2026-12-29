@@ -1,19 +1,19 @@
 //! # Telegram Bot 通知渠道实现 (Telegram Channel)
 
-use crate::common::consts;
-use crate::common::notifications::{config::TelegramConfig, messages::TelegramMessage};
+use crate::common::{
+    config::build_http_client,
+    consts,
+    notifications::{config::TelegramConfig, messages::TelegramMessage},
+};
 use loco_rs::prelude::*;
+use secrecy::ExposeSecret;
 use serde_json::json;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-// 共享的复用 HTTP 客户端 (支持 HTTP 连接池与 Keep-Alive 复用，避免频繁创建客户端造成 Socket 瓶颈)
-static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(consts::telegram::REQUEST_TIMEOUT_SECS))
-        .build()
-        .expect("Failed to initialize Telegram HTTP client")
-});
+// 共享的复用 HTTP 客户端 (支持 HTTP 连接池与 Keep-Alive 复用，初始化异常时返回错误而非 panic)
+static HTTP_CLIENT: LazyLock<std::result::Result<reqwest::Client, String>> =
+    LazyLock::new(|| build_http_client(Duration::from_secs(consts::telegram::REQUEST_TIMEOUT_SECS)));
 
 /// Telegram Bot 消息渠道 (TelegramChannel)
 pub struct TelegramChannel;
@@ -22,7 +22,7 @@ impl TelegramChannel {
     /// 通过 Telegram Bot API 发送消息通知
     pub async fn send(ctx: &AppContext, default_chat_id: &str, message: &TelegramMessage) -> Result<()> {
         let Some(config) = TelegramConfig::from_ctx(ctx) else {
-            tracing::warn!("Telegram Bot 未配置 (缺少 TELEGRAM_BOT_TOKEN 或 YAML 配置)，跳过通知发送");
+            tracing::warn!("Telegram Bot 未配置 (缺少 settings.telegram.bot_token)，跳过通知发送");
             return Ok(());
         };
 
@@ -46,7 +46,7 @@ impl TelegramChannel {
         let url = format!(
             "{}/bot{}/sendMessage",
             config.api_url.trim_end_matches('/'),
-            config.bot_token
+            config.bot_token.expose_secret()
         );
 
         // 构造 Telegram API 请求 Payload
@@ -73,11 +73,19 @@ impl TelegramChannel {
             payload["reply_markup"] = json!({ "inline_keyboard": &message.inline_keyboard });
         }
 
-        // 复用全局 HTTP 连接池发送请求
-        let response = HTTP_CLIENT.post(&url).json(&payload).send().await.map_err(|e| {
-            tracing::error!("Telegram HTTP 请求网络错误 -> chat_id({}): {:?}", target_chat_id, e);
-            Error::string(&format!("Telegram request error: {e}"))
-        })?;
+        // 复用全局 HTTP 连接池并应用配置级超时；错误处理调用 `without_url()` 杜绝泄露 bot_token
+        let client = HTTP_CLIENT.as_ref().map_err(|e| Error::string(e))?;
+        let response = client
+            .post(&url)
+            .timeout(Duration::from_secs(config.timeout_sec.max(1)))
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| {
+                let sanitized = e.without_url();
+                tracing::error!(chat_id = %target_chat_id, error = %sanitized, "Telegram HTTP 请求网络错误");
+                Error::string(&format!("Telegram request error: {sanitized}"))
+            })?;
 
         if !response.status().is_success() {
             let status = response.status();

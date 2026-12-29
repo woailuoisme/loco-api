@@ -10,7 +10,7 @@ async fn test_jwt_and_jwks_flow() {
     request::<App, _, _>(|request, _ctx| async move {
         // 1. 注册用户
         let reg = request
-            .post("/v1/users")
+            .post("/v1/auth/sign-up/email")
             .json(&serde_json::json!({
                 "email": format!("jwt_user_{}@example.com", Uuid::new_v4().simple()),
                 "password": "strong_password_123",
@@ -22,7 +22,7 @@ async fn test_jwt_and_jwks_flow() {
 
         // 2. 签发 JWT 令牌
         let token_resp = request
-            .post("/v1/access-tokens")
+            .get("/v1/auth/token")
             .add_header(axum::http::header::AUTHORIZATION, format!("Bearer {}", auth.token))
             .await;
         assert_eq!(token_resp.status_code(), StatusCode::OK);
@@ -30,7 +30,7 @@ async fn test_jwt_and_jwks_flow() {
         assert!(!jwt_data.token.is_empty());
 
         // 3. 获取公开 JWKS
-        let jwks_resp = request.get("/v1/jwks").await;
+        let jwks_resp = request.get("/v1/auth/jwks").await;
         assert_eq!(jwks_resp.status_code(), StatusCode::OK);
         let jwks_data: JwksResource = serde_json::from_str(&jwks_resp.text()).unwrap();
         assert!(!jwks_data.keys.is_empty());

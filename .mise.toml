@@ -7,4 +7,5 @@ rust = "stable"
 
 just = "latest"
 lefthook = "latest"
+dekit = 'latest'
 

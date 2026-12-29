@@ -15,6 +15,5 @@ workspace = true
 loco-rs = { workspace = true }
 sea-orm-migration = { version = "2.0", default-features = false, features = [
   "sqlx-postgres",
-  "sqlx-sqlite",
   "runtime-tokio-rustls",
 ] }

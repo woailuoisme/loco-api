@@ -1,21 +1,19 @@
 //! # Better-Auth 兼容认证控制器 (Authentication Controller)
 //!
-//! 提供 Better-Auth 核心认证标准端点规范实现：
-//! - 邮箱注册与登录 (`/api/auth/sign-up/email`, `/api/auth/sign-in/email`)
-//! - 用户名登录 (`/api/auth/sign-in/username`)
-//! - 匿名会话登录 (`/api/auth/sign-in/anonymous`)
-//! - 会话上下文获取 (`/api/auth/get-session`)
-//! - 退出登录 (`/api/auth/sign-out`)
-//! - 会话列表与吊销管理 (`/api/auth/list-sessions`, `/api/auth/revoke-session`, `/api/auth/revoke-other-sessions`)
-//! - 多会话切换 (`/api/auth/set-active-session`)
+//! 挂载于 `/v1/auth/*`（域名含 `api` 时直接以 `/v1` 为版本前缀），路径与 HTTP 契约对齐 Better Auth 标准：
+//! - 注册与邮箱登录 (`/v1/auth/sign-up/email`, `/v1/auth/sign-in/email`)
+//! - 会话管理 (`/v1/auth/get-session`, `/v1/auth/sign-out`, `/v1/auth/list-sessions`, `/v1/auth/revoke-session`, `/v1/auth/revoke-other-sessions`, `/v1/auth/multi-session/set-active`)
+//! - Email OTP / 2FA / OAuth2 / JWT / Organization / Admin 插件端点
 
 use loco_rs::prelude::*;
 
-use crate::common::consts::api::API_PREFIX;
+use crate::common::consts::api::AUTH_PREFIX;
 
-mod shared;
+pub mod cookie;
 #[doc(inline)]
-pub use shared::*;
+pub use crate::controllers::extractors::{AdminUser, AuthSession, extract_optional_auth};
+#[doc(inline)]
+pub use cookie::*;
 
 mod session;
 #[doc(inline)]
@@ -23,9 +21,6 @@ pub use session::*;
 mod otp;
 #[doc(inline)]
 pub use otp::*;
-mod magic_link;
-#[doc(inline)]
-pub use magic_link::*;
 mod two_factor;
 #[doc(inline)]
 pub use two_factor::*;
@@ -49,70 +44,62 @@ pub use admin::*;
 // 路由注册 (Routes)
 // ─────────────────────────────────────────────────────────────────────────────
 
-pub fn routes() -> Routes {
+pub fn routes(trust_proxy: bool) -> Routes {
     Routes::new()
-        .prefix(API_PREFIX)
-        // ── 账户与会话 (RESTful 资源化) ────────────────────────────────────
-        .add("/users", post(sign_up_email))
-        .add("/sessions", get(list_sessions).delete(revoke_other_sessions))
-        .add(
-            "/sessions/current",
-            get(get_session).patch(set_active_session).delete(sign_out),
-        )
-        .add("/sessions/{id}", delete(revoke_session))
-        .add("/sessions/email", post(sign_in_email))
-        .add("/sessions/username", post(sign_in_username))
-        .add("/sessions/anonymous", post(sign_in_anonymous))
-        .add("/access-tokens", post(get_jwt_token))
+        .prefix(AUTH_PREFIX)
+        // ── 账户与会话 (Core & Multi-Session) ────────────────────────────────
+        .add("/sign-up/email", post(sign_up_email))
+        .add("/sign-in/email", post(sign_in_email))
+        .add("/get-session", get(get_session))
+        .add("/sign-out", post(sign_out))
+        .add("/list-sessions", get(list_sessions))
+        .add("/revoke-session", post(revoke_session))
+        .add("/revoke-other-sessions", post(revoke_other_sessions))
+        .add("/multi-session/set-active", post(set_active_session))
+        // ── JWT & JWKS ───────────────────────────────────────────────────────
+        .add("/token", get(get_jwt_token))
         .add("/jwks", get(get_jwks))
-        // ── 以下子域待资源化（暂留旧路径，按批次迁移）──────────────────────
-        // Phase 2: Email OTP
-        .add("/verification-codes", post(send_verification_otp))
-        .add("/verification-code-checks", post(check_verification_otp))
-        .add("/sessions/email-otp", post(sign_in_email_otp))
-        .add("/email-verifications", post(verify_email))
-        .add("/users/me/password", patch(reset_password))
-        // Phase 2: Magic Link
-        .add("/sessions/magic-link", post(sign_in_magic_link))
-        .add("/magic-link-tokens/{token}", get(verify_magic_link))
-        // Phase 2: Phone Number
-        .add("/phone-verification-codes", post(send_phone_otp))
-        .add("/phone-verifications", post(verify_phone_number))
-        .add("/sessions/phone-number", post(sign_in_phone_number))
-        // 二次验证 (2FA)
+        // ── 邮箱验证码 (Email OTP) ───────────────────────────────────────────
+        .add("/email-otp/send-verification-otp", post(send_verification_otp))
+        .add("/email-otp/check-verification-otp", post(check_verification_otp))
+        .add("/sign-in/email-otp", post(sign_in_email_otp))
+        .add("/email-otp/verify-email", post(verify_email))
+        .add("/email-otp/reset-password", post(reset_password))
+        // ── 二次验证 (2FA) ───────────────────────────────────────────────────
+        .add("/two-factor/enable", post(two_factor_enable))
+        .add("/two-factor/verify-totp", post(two_factor_verify_totp))
+        .add("/two-factor/verify-backup-code", post(two_factor_verify_backup_code))
+        .add("/two-factor/disable", post(two_factor_disable))
         .add(
-            "/users/me/two-factor",
-            post(two_factor_enable).delete(two_factor_disable),
+            "/two-factor/generate-backup-codes",
+            post(two_factor_generate_backup_codes),
         )
-        .add("/totp-checks", post(two_factor_verify_totp))
-        .add("/backup-code-checks", post(two_factor_verify_backup_code))
-        .add("/backup-codes", post(two_factor_generate_backup_codes))
-        // OAuth2 与 One Tap
-        .add("/sessions/oauth2", post(sign_in_oauth2))
-        .add("/oauth2-callbacks", get(oauth2_callback))
-        .add("/one-tap-credentials", post(one_tap_callback))
-        // Organization / Member / Invitation
-        .add("/organizations", post(create_organization).get(list_organizations))
-        .add(
-            "/organizations/current",
-            get(get_full_organization).patch(update_organization),
-        )
-        .add("/organizations/{organization_id}", delete(delete_organization))
-        .add("/organizations/current/active", patch(set_active_organization))
-        .add("/organizations/current/members/me", get(get_active_member))
-        .add("/organizations/invitations", post(invite_member))
-        .add("/invitation-acceptances", post(accept_invitation))
-        .add("/invitation-rejections", post(reject_invitation))
-        .add("/invitations", delete(cancel_invitation))
-        .add("/members", delete(remove_member).patch(update_member_role))
-        .add("/members/me", delete(leave_organization))
-        // Admin 治理
-        .add("/admin/accounts", get(admin_list_users).delete(admin_remove_user))
-        .add("/admin/user-roles", patch(admin_set_role))
-        .add("/admin/user-bans", patch(admin_ban_user).delete(admin_unban_user))
-        .add(
-            "/admin/impersonation-sessions",
-            post(admin_impersonate_user).delete(admin_stop_impersonating),
-        )
-        .layer(crate::setup::middleware::rate_limit::auth_rate_limit_layer())
+        // ── OAuth2 与 One Tap ────────────────────────────────────────────────
+        .add("/sign-in/oauth2", post(sign_in_oauth2))
+        .add("/oauth2/callback", get(oauth2_callback))
+        .add("/one-tap/callback", post(one_tap_callback))
+        // ── Organization / Member / Invitation ───────────────────────────────
+        .add("/organization/create", post(create_organization))
+        .add("/organization/update", post(update_organization))
+        .add("/organization/delete", post(delete_organization))
+        .add("/organization/get-full-organization", get(get_full_organization))
+        .add("/organization/list", get(list_organizations))
+        .add("/organization/set-active", post(set_active_organization))
+        .add("/organization/get-active-member", get(get_active_member))
+        .add("/organization/invite-member", post(invite_member))
+        .add("/organization/accept-invitation", post(accept_invitation))
+        .add("/organization/reject-invitation", post(reject_invitation))
+        .add("/organization/cancel-invitation", post(cancel_invitation))
+        .add("/organization/remove-member", post(remove_member))
+        .add("/organization/update-member-role", post(update_member_role))
+        .add("/organization/leave", post(leave_organization))
+        // ── Admin 插件治理 ───────────────────────────────────────────────────
+        .add("/admin/set-role", post(admin_set_role))
+        .add("/admin/ban-user", post(admin_ban_user))
+        .add("/admin/unban-user", post(admin_unban_user))
+        .add("/admin/impersonate-user", post(admin_impersonate_user))
+        .add("/admin/stop-impersonating", post(admin_stop_impersonating))
+        .add("/admin/list-users", get(admin_list_users))
+        .add("/admin/remove-user", post(admin_remove_user))
+        .layer(crate::setup::middleware::rate_limit::auth_rate_limit_layer(trust_proxy))
 }

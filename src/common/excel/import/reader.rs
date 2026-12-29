@@ -37,11 +37,13 @@ impl<'a> ExcelRow<'a> {
         self.get_cell(column_name).map_or_else(String::new, format_cell_value)
     }
 
-    /// 读取 64 位整数
+    /// 读取 64 位整数（拒绝非整数浮点、`NaN`/`Inf` 静默截断）
     pub fn get_i64(&self, column_name: &str) -> Option<i64> {
         match self.get_cell(column_name)? {
             Data::Int(i) => Some(*i),
-            Data::Float(f) => Some(*f as i64),
+            Data::Float(f) if f.is_finite() && f.fract() == 0.0 && *f >= i64::MIN as f64 && *f <= i64::MAX as f64 => {
+                Some(*f as i64)
+            }
             Data::String(s) => s.trim().parse::<i64>().ok(),
             _ => None,
         }
@@ -61,11 +63,16 @@ impl<'a> ExcelRow<'a> {
     pub fn get_bool(&self, column_name: &str) -> Option<bool> {
         match self.get_cell(column_name)? {
             Data::Bool(b) => Some(*b),
-            Data::String(s) => match s.trim().to_lowercase().as_str() {
-                "true" | "1" | "yes" | "是" => Some(true),
-                "false" | "0" | "no" | "否" => Some(false),
-                _ => None,
-            },
+            Data::String(s) => {
+                let t = s.trim();
+                if t.eq_ignore_ascii_case("true") || t == "1" || t.eq_ignore_ascii_case("yes") || t == "是" {
+                    Some(true)
+                } else if t.eq_ignore_ascii_case("false") || t == "0" || t.eq_ignore_ascii_case("no") || t == "否" {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
             Data::Int(i) => Some(*i != 0),
             _ => None,
         }
@@ -85,7 +92,14 @@ pub fn resolve_target_sheets(
         Some(target) => {
             let matched: Vec<String> = all_sheet_names
                 .iter()
-                .filter(|&name| name == target || name.strip_prefix(target).is_some_and(|rest| rest.starts_with('_')))
+                .filter(|&name| {
+                    name == target
+                        || name
+                            .strip_prefix(target)
+                            .and_then(|rest| rest.strip_prefix('_'))
+                            .and_then(|num| num.parse::<usize>().ok())
+                            .is_some_and(|n| n >= 2)
+                })
                 .cloned()
                 .collect();
             if matched.is_empty() {
@@ -112,19 +126,24 @@ pub fn format_cell_value(cell: &Data) -> String {
     }
 }
 
-/// 构建「表头名 → 列索引」映射（自动跳过空白表头单元格）
+/// 构建「表头名 → 列索引」映射（跳过空白表头；重复表头保留首列并记录告警）
 pub fn build_headers_map(header_row: &[Data]) -> HashMap<String, usize> {
-    header_row
-        .iter()
-        .enumerate()
-        .filter_map(|(col_idx, cell)| {
-            let header_name = format_cell_value(cell).trim().to_string();
-            (!header_name.is_empty()).then_some((header_name, col_idx))
-        })
-        .collect()
+    let mut map = HashMap::new();
+    for (col_idx, cell) in header_row.iter().enumerate() {
+        let header_name = format_cell_value(cell).trim().to_string();
+        if header_name.is_empty() {
+            continue;
+        }
+        map.entry(header_name).or_insert(col_idx);
+    }
+    map
 }
 
-/// 判断整行是否全部为空单元格（空行应直接跳过）
+/// 判断整行是否全部为空或纯空白单元格
 pub fn is_empty_row(row_cells: &[Data]) -> bool {
-    row_cells.iter().all(|cell| matches!(cell, Data::Empty))
+    row_cells.iter().all(|cell| match cell {
+        Data::Empty => true,
+        Data::String(s) => s.trim().is_empty(),
+        _ => false,
+    })
 }

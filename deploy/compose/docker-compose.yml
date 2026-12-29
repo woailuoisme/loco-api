@@ -1,30 +1,89 @@
+# 生产单机 Compose 部署配置（支持水平扩容：docker compose up -d --scale api=2 --scale worker=2）
+# 注意：
+# 1. 运行时镜像为 distroless cc-debian13:nonroot（无 shell / curl / wget），健康检查请在前置网关/LB 探测 /livez 与 /readyz。
+# 2. scheduler 必须保持单副本（多副本会重复执行定时任务）。
+# 3. 生产配置已启用 S3 存储并关闭本地 file_appender，容器根文件系统只读，临时文件写入 /tmp 内存盘。
+# 4. 如需更高可用性与无损滚动发布，请使用仓库已打包的 deploy/helm/loco-api Chart。
+
 x-app: &app
-  image: docker.cnb.cool/ailuoga/loco-api:latest
+  image: docker.cnb.cool/ailuoga/loco-api:${IMAGE_TAG:-latest}
   restart: unless-stopped
+  init: true
   env_file:
     - ../../.env.production
   networks:
     - backend
-  volumes:
-    - ./storages:/app/storages
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  ulimits:
+    nofile:
+      soft: 65536
+      hard: 65536
+  logging:
+    driver: json-file
+    options:
+      max-size: "50m"
+      max-file: "5"
 
 services:
   api:
     <<: *app
-    container_name: api
     command: ["start", "--no-banner"]
-    ports:
-      - "5150:5150"
+    # 仅向 backend 内网暴露，由同网段反向代理/网关转发（支持 --scale api=N）。
+    # 若反向代理在宿主机且仅跑单副本，可取消下面注释：
+    # ports:
+    #   - "127.0.0.1:5150:5150"
+    expose:
+      - "5150"
+    stop_grace_period: 30s
+    environment:
+      # 按副本预算控制 DB 连接池（例如 4 副本 * 20 = 80），避免连接数随扩容线性爆炸
+      DB_MIN_CONNECTIONS: ${API_DB_MIN_CONNECTIONS:-5}
+      DB_MAX_CONNECTIONS: ${API_DB_MAX_CONNECTIONS:-20}
+    deploy:
+      resources:
+        limits:
+          cpus: "${API_CPUS:-2.0}"
+          memory: ${API_MEMORY:-1G}
+        reservations:
+          cpus: "${API_CPUS_RESERVE:-0.5}"
+          memory: ${API_MEMORY_RESERVE:-256M}
 
   worker:
     <<: *app
-    container_name: worker
-    command: ["start", "--worker"]
+    command: ["start", "--worker", "--no-banner"]
+    stop_grace_period: 60s
+    environment:
+      DB_MIN_CONNECTIONS: ${WORKER_DB_MIN_CONNECTIONS:-2}
+      DB_MAX_CONNECTIONS: ${WORKER_DB_MAX_CONNECTIONS:-10}
+    deploy:
+      resources:
+        limits:
+          cpus: "${WORKER_CPUS:-1.0}"
+          memory: ${WORKER_MEMORY:-1G}
+        reservations:
+          cpus: "${WORKER_CPUS_RESERVE:-0.25}"
+          memory: ${WORKER_MEMORY_RESERVE:-256M}
 
   scheduler:
     <<: *app
-    container_name: scheduler
     command: ["scheduler"]
+    stop_grace_period: 30s
+    environment:
+      DB_MIN_CONNECTIONS: ${SCHEDULER_DB_MIN_CONNECTIONS:-1}
+      DB_MAX_CONNECTIONS: ${SCHEDULER_DB_MAX_CONNECTIONS:-2}
+    deploy:
+      # 定时任务调度器严禁多副本扩容
+      replicas: 1
+      resources:
+        limits:
+          cpus: "${SCHEDULER_CPUS:-0.5}"
+          memory: ${SCHEDULER_MEMORY:-256M}
 
 networks:
   backend:

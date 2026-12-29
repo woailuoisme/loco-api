@@ -53,9 +53,18 @@ impl Default for ExportOptions {
 
 /// 将实现了 `ExcelExport` 的结构体切片导出为内存中的 `.xlsx` 二进制字节数组（适合小数据量导出，导出为零拷贝 `bytes::Bytes`）
 pub fn export_to_bytes<T: ExcelExport>(items: &[T]) -> Result<Bytes, Error> {
+    if items.len() > consts::excel::MAX_ROWS_PER_SHEET {
+        return Err(Error::BadRequest(format!(
+            "单表内存导出行数 ({}) 超过上限 ({})，请改用分块流式导出",
+            items.len(),
+            consts::excel::MAX_ROWS_PER_SHEET
+        )));
+    }
     let mut workbook = Workbook::new();
     let worksheet = workbook.add_worksheet();
-    let _ = worksheet.set_name(T::sheet_name());
+    if let Err(err) = worksheet.set_name(T::sheet_name()) {
+        tracing::warn!(sheet = T::sheet_name(), error = %err, "设置 Excel 工作表名称失败");
+    }
 
     let styles = engine::ExportStyles::default();
 

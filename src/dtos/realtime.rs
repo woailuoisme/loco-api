@@ -21,7 +21,7 @@ pub struct RealtimeTokenResource {
 #[derive(Debug, Clone, Serialize, Deserialize, Validate, ToSchema)]
 pub struct ChannelSubscriptionRequest {
     /// 目标频道名称 (例如 `personal:123`, `org:45`, `broadcast:system`)
-    #[validate(length(min = 1, message = "Channel name cannot be empty"))]
+    #[validate(length(min = 1, max = 128, message = "Channel name must be between 1 and 128 characters"))]
     pub channel: String,
 }
 

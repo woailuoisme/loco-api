@@ -1,4 +1,3 @@
-
 # Agent guide for this Loco app
 
 This is a [Loco](https://loco.rs) app — **Rails for Rust**. When you are unsure

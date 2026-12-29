@@ -1,22 +1,13 @@
 //! 数据播种与初始环境初始化 Task (Data Seeding Task)
 //!
-//! # 示例 (Example)
-//!
-//! 1. 交互式模式 (直接运行，自动弹出操作菜单选择):
-//! ```sh
-//! cargo loco task seed_data
-//! ```
-//!
-//! 2. 非交互自动化模式 (带参重置并播种数据):
-//! ```sh
-//! cargo loco task seed_data refresh:true
-//! ```
+//! 1. 交互式模式: `cargo loco task seed_data`
+//! 2. 非交互模式: `cargo loco task seed_data refresh:true`（**生产环境强制拒绝**）
 
 use std::fmt;
 use std::path::Path;
 
 use inquire::Select;
-use loco_rs::{db, prelude::*};
+use loco_rs::{db, environment::Environment, prelude::*};
 use migration::Migrator;
 
 use crate::app::App;
@@ -49,7 +40,7 @@ impl Task for SeedData {
     fn task(&self) -> TaskInfo {
         TaskInfo {
             name: "seed_data".to_string(),
-            detail: "初始化开发与演示环境的数据播种任务 (支持交互式菜单)".to_string(),
+            detail: "初始化开发与演示环境的数据播种任务 (生产环境禁止 refresh:true)".to_string(),
         }
     }
 
@@ -57,7 +48,6 @@ impl Task for SeedData {
         let has_refresh_arg = vars.cli_arg("refresh").is_ok();
         let refresh_val = vars.cli_arg("refresh").is_ok_and(|refresh| refresh == "true");
 
-        // 确定执行模式：若有显式 CLI 参数则直接解析；无参数时调起 inquire Select 动态菜单
         let mode = if has_refresh_arg {
             if refresh_val {
                 SeedMode::ResetAndSeed
@@ -69,7 +59,11 @@ impl Task for SeedData {
             Select::new("请选择数据播种执行模式:", options)
                 .with_help_message("使用上下方向键选择，回车键确认")
                 .prompt()
-                .unwrap_or(SeedMode::Cancel)
+                .map_err(|e| {
+                    Error::string(&format!(
+                        "Interactive prompt failed (pass refresh:false/true in non-TTY): {e}"
+                    ))
+                })?
         };
 
         match mode {
@@ -78,6 +72,11 @@ impl Task for SeedData {
                 return Ok(());
             }
             SeedMode::ResetAndSeed => {
+                if app_context.environment == Environment::Production {
+                    return Err(Error::string(
+                        "Refusing to run destructive seed_data refresh:true in production environment",
+                    ));
+                }
                 tracing::warn!("[Seed] 正在重置并重新执行数据库迁移...");
                 db::reset::<Migrator>(&app_context.db).await?;
                 tracing::info!("[Seed] 数据库重置完成");

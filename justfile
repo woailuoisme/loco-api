@@ -2,14 +2,15 @@
 # Run `just` or `just --list` to view all available commands
 set shell := ["bash", "-euo", "pipefail", "-c"]
 set dotenv-load := true
+
 app_port := env("APP_PORT", "5150")
 
 default:
     @just --list
 
-# 释放端口占用（默认 PORT=5150，亦可指定：`just kill-port 8080`）
-kill-port port=env("PORT", "5150"):
-    lsof -ti:{{ port }} | xargs kill -9 2>/dev/null || true
+# Release port usage (defaults to APP_PORT=5150, e.g. `just kill-port 8080`)
+kill-port port=app_port:
+    @pids="$(lsof -ti:{{port}} || true)"; if [ -n "$pids" ]; then kill -9 $pids; fi
 
 # ------------------------------------------------------------------------------
 # Development & Service
@@ -39,11 +40,16 @@ routes:
 doctor *args:
     cargo loco doctor {{args}}
 
-outdated :
+# ------------------------------------------------------------------------------
+# Dependencies
+# ------------------------------------------------------------------------------
+
+# Show outdated direct dependencies
+outdated:
     cargo outdated -d 1
-upgrade-dry:
-    cargo upgrade --dry-run --incompatible
-upgrade *args:
+
+# Upgrade dependencies (defaults to dry-run; pass flags such as `--incompatible` to apply)
+upgrade *args="--dry-run --incompatible":
     cargo upgrade {{args}}
 
 # ------------------------------------------------------------------------------
@@ -70,6 +76,10 @@ db-reset:
 db-seed:
     cargo loco db seed
 
+# Regenerate Sea-ORM entities from the live database schema
+db-entities:
+    cargo loco db entities
+
 # ------------------------------------------------------------------------------
 # Quality & CI Gates
 # ------------------------------------------------------------------------------
@@ -82,16 +92,17 @@ fmt:
 fmt-check:
     cargo fmt --all -- --check
 
-# Run clippy linter with strict warning checks
+# Run clippy linter across app and migration crates
 lint:
     cargo clippy --all-targets -- -D warnings
+    cargo clippy --manifest-path migration/Cargo.toml --all-targets -- -D warnings
 
-# Run all test suites (auto-detects cargo-nextest with fallback to cargo test)
+# Run test suites (nextest uses -j 1 so DB tests do not race across processes)
 test *args:
     @if command -v cargo-nextest >/dev/null 2>&1; then \
-        cargo nextest run {{args}}; \
+        LOCO_ENV=test cargo nextest run --no-fail-fast -j 1 {{args}}; \
     else \
-        cargo test {{args}}; \
+        LOCO_ENV=test cargo test {{args}}; \
     fi
 
 # Build optimized release binary (target/release/locos)
@@ -101,24 +112,28 @@ build:
 # Complete quality gate: format check, lint, and test
 check: fmt-check lint test
 
-# 压测（wrk）
+# ------------------------------------------------------------------------------
+# Benchmark
+# ------------------------------------------------------------------------------
+
+# Load test with wrk
 wrk path="/livez" *args="":
     wrk -t4 -c200 -d30s --latency {{args}} "http://localhost:{{app_port}}{{path}}"
 
-oha path="/livez":
-	oha -z 30s -c 200 --latency-correction "http://localhost:{{app_port}}{{path}}"
-
+# Load test with oha
+oha path="/livez" *args="":
+    oha -z 30s -c 200 --latency-correction {{args}} "http://localhost:{{app_port}}{{path}}"
 
 # ------------------------------------------------------------------------------
 # Maintenance & Cleanup
 # ------------------------------------------------------------------------------
 
-# Smart sweep target directory (removes stale artifacts & incremental cache, keeps latest build)
-sweep maxsize="2000":
+# Sweep stale target artifacts (pass `true` as second arg to also wipe debug incremental cache)
+sweep maxsize="2000" clean_inc="false":
     @if command -v cargo-sweep >/dev/null 2>&1; then \
         cargo sweep --maxsize {{maxsize}}; \
     else \
-        echo "⚠️ cargo-sweep not installed. Run: cargo install cargo-sweep"; \
+        echo "cargo-sweep not installed. Run: cargo install cargo-sweep"; \
     fi
-    @rm -rf target/debug/incremental
-    @echo "✅ target directory cleaned (incremental cache wiped, stale artifacts purged)"
+    @if [ "{{clean_inc}}" = "true" ]; then rm -rf target/debug/incremental; fi
+    @echo "target directory cleaned"

@@ -17,7 +17,11 @@ pub struct Membership {
 
 impl Membership {
     /// 加载成员关系；不存在即 403，调用方无需再判 `Option`
-    pub async fn load(db: &impl sea_orm::ConnectionTrait, organization_id: &str, user_id: &str) -> AppResult<Self> {
+    pub async fn load(
+        db: &impl sea_orm::ConnectionTrait,
+        organization_id: uuid::Uuid,
+        user_id: uuid::Uuid,
+    ) -> AppResult<Self> {
         let member = member::Entity::find_by_org_and_user(db, organization_id, user_id)
             .await?
             .ok_or_else(|| AppError::forbidden("You are not a member of this organization"))?;

@@ -1,3 +1,4 @@
+mod admin_users;
 mod auth;
 mod files;
 mod health;

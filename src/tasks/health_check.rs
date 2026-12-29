@@ -1,6 +1,6 @@
 //! # 基础设施健康检查任务
 //!
-//! 提供 `cargo loco task health:check` 命令行任务，用于对数据库 (PostgreSQL)、缓存 (Redis/Valkey) 和对象存储 (S3 Garage) 进行连接与读写探针测试。
+//! 提供 `cargo loco task health:check` 命令行任务，校验数据库、缓存与对象存储连接健康状态。
 
 use loco_rs::prelude::*;
 
@@ -9,10 +9,10 @@ use crate::common::diagnostics::{ComponentHealth, DiagnosticsHub};
 /// 基础设施健康检查任务
 pub struct HealthCheck;
 
-/// 格式化输出健康检查探针结果
+/// 格式化输出健康检查探针结果（数值型 `latency_ms`）
 fn report_status(label: &str, health: &ComponentHealth, has_failures: &mut bool) {
     if health.is_up() {
-        tracing::info!(service = label, latency_ms = %health.latency_ms, "[OK] 探针正常");
+        tracing::info!(service = label, latency_ms = health.latency_ms, "[OK] 探针正常");
     } else {
         *has_failures = true;
         tracing::error!(
@@ -25,25 +25,21 @@ fn report_status(label: &str, health: &ComponentHealth, has_failures: &mut bool)
 
 #[async_trait]
 impl Task for HealthCheck {
-    /// 定义 Task 的 CLI 名称与描述信息
     fn task(&self) -> TaskInfo {
         TaskInfo {
             name: "health:check".to_string(),
-            detail: "校验数据库、缓存与对象存储连接健康状态。\n用法示例:\ncargo run task health:check [target:db,cache,storage]".to_string(),
+            detail: "校验数据库、缓存与对象存储连接健康状态。\n用法示例:\ncargo loco task health:check target:db,cache,storage".to_string(),
         }
     }
 
-    /// 执行健康检查流程
     async fn run(&self, ctx: &AppContext, vars: &task::Vars) -> Result<()> {
-        let target = vars
-            .cli_arg("target")
-            .or_else(|_| vars.cli_arg("--target"))
-            .unwrap_or("all")
-            .to_lowercase();
+        let raw_target = vars.cli_arg("target").unwrap_or("all").to_ascii_lowercase();
+        let targets: Vec<&str> = raw_target.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        let check_all = targets.is_empty() || targets.contains(&"all");
 
-        let check_db = target == "all" || target.contains("db");
-        let check_cache = target == "all" || target.contains("cache") || target.contains("redis");
-        let check_storage = target == "all" || target.contains("storage") || target.contains("s3");
+        let check_db = check_all || targets.contains(&"db");
+        let check_cache = check_all || targets.contains(&"cache") || targets.contains(&"redis");
+        let check_storage = check_all || targets.contains(&"storage") || targets.contains(&"s3");
 
         tracing::info!("开始并发执行基础设施健康检查探针...");
 
@@ -68,22 +64,21 @@ impl Task for HealthCheck {
                 } else {
                     None
                 }
-            }
+            },
         );
 
         let mut has_failures = false;
-        if let Some(ref res) = db_res {
-            report_status("Database", res, &mut has_failures);
+        if let Some(res) = db_res {
+            report_status("Database", &res, &mut has_failures);
         }
-        if let Some(ref res) = cache_res {
-            report_status("Cache", res, &mut has_failures);
+        if let Some(res) = cache_res {
+            report_status("Cache", &res, &mut has_failures);
         }
-        if let Some(ref res) = storage_res {
-            report_status("Storage", res, &mut has_failures);
+        if let Some(res) = storage_res {
+            report_status("Storage", &res, &mut has_failures);
         }
 
         if has_failures {
-            tracing::error!("部分基础设施健康检查未通过！");
             Err(Error::string("部分基础设施健康检查未通过！"))
         } else {
             tracing::info!("[SUCCESS] 所选基础设施探针检测全数通过！");

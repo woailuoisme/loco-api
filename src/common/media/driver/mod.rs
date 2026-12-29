@@ -122,6 +122,54 @@ pub struct ImageVariants {
     pub cover: String,
 }
 
+/// 规范化驱动端点/域名：剥离 `http://` / `https://` 前缀与尾部 `/`
+#[must_use]
+pub(super) fn strip_scheme_and_trailing_slash(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    without_scheme.trim_end_matches('/').to_string()
+}
+
+/// 逐段百分号编码相对路径，保留 `/` 分隔符并防止 `?` / `#` / `&` / 空格注入查询参数
+#[must_use]
+pub(super) fn encode_path_segments(path: &str) -> String {
+    path.trim_start_matches('/')
+        .split('/')
+        .filter(|seg| !seg.is_empty() && !matches!(*seg, "." | ".."))
+        .map(percent_encode_segment)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn percent_encode_segment(seg: &str) -> String {
+    let mut out = String::with_capacity(seg.len());
+    for byte in seg.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+/// 图片格式白名单校验（仅允许安全格式字符，防止指令参数注入）
+#[must_use]
+pub(super) fn sanitize_image_format(fmt: &str) -> Option<&'static str> {
+    match fmt.trim().to_ascii_lowercase().as_str() {
+        "webp" => Some("webp"),
+        "avif" => Some("avif"),
+        "png" => Some("png"),
+        "jpg" | "jpeg" => Some("jpeg"),
+        "gif" => Some("gif"),
+        _ => None,
+    }
+}
+
 /// 图片驱动核心 Trait
 pub trait ImageDriver: Send + Sync {
     /// 根据相对路径与自定义选项生成最终优化 URL

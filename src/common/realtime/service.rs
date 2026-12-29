@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use cent::token::{self, ConnectionClaims, Key, SubscriptionClaims};
 use cent::{Client, Config, PublishRequest, PublishResult};
+use secrecy::ExposeSecret;
 
 use super::config::CentrifugoConfig;
 use super::envelope::RealtimeMessage;
@@ -19,8 +20,6 @@ pub enum RealtimeError {
     Payload(#[from] cent::PayloadError),
     #[error("Centrifugo is not configured")]
     NotConfigured,
-    #[error("Invalid configuration: {0}")]
-    Config(String),
 }
 
 impl From<RealtimeError> for loco_rs::Error {
@@ -39,7 +38,11 @@ pub struct RealtimeService {
 
 impl std::fmt::Debug for RealtimeService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RealtimeService").field("config", &self.config).finish()
+        f.debug_struct("RealtimeService")
+            .field("api_endpoint", &self.config.api_endpoint)
+            .field("ws_url", &self.config.ws_url)
+            .field("token_audience", &self.config.token_audience)
+            .finish()
     }
 }
 
@@ -50,25 +53,23 @@ impl RealtimeService {
             return Err(RealtimeError::NotConfigured);
         }
 
-        let key = Key::hmac(&config.token_hmac_secret)?;
-
-        let mut client_cfg = Config::new(&config.api_endpoint).request_timeout(Duration::from_secs(config.timeout_sec));
-
-        if !config.api_key.is_empty() {
-            client_cfg = client_cfg.api_key(&config.api_key);
-        }
-
+        let key = Key::hmac(config.token_hmac_secret.expose_secret())?;
+        let client_cfg = Config::new(&config.api_endpoint)
+            .request_timeout(Duration::from_secs(config.timeout_sec))
+            .api_key(config.api_key.expose_secret());
         let client = Client::new(client_cfg)?;
 
         Ok(Self { client, key, config })
     }
 
     /// 获取只读配置引用
+    #[must_use]
     pub fn config(&self) -> &CentrifugoConfig {
         &self.config
     }
 
-    /// 获取底层 cent::Client 引用
+    /// 获取底层 `cent::Client` 引用
+    #[must_use]
     pub fn client(&self) -> &Client {
         &self.client
     }
@@ -84,8 +85,7 @@ impl RealtimeService {
         if !self.config.token_audience.is_empty() {
             claims.audience = self.config.token_audience.clone();
         }
-        let jwt = token::connection(&self.key, &claims)?;
-        Ok(jwt)
+        Ok(token::connection(&self.key, &claims)?)
     }
 
     /// 签发特定频道客户端订阅凭证 (Subscription JWT)
@@ -100,16 +100,14 @@ impl RealtimeService {
         if !self.config.token_audience.is_empty() {
             claims.audience = self.config.token_audience.clone();
         }
-        let jwt = token::subscription(&self.key, &claims)?;
-        Ok(jwt)
+        Ok(token::subscription(&self.key, &claims)?)
     }
 
     /// 发布标准实时事件信封到指定频道
     pub async fn publish_message(&self, message: &RealtimeMessage) -> Result<PublishResult, RealtimeError> {
         let payload = cent::json(message)?;
         let req = PublishRequest::new(&message.channel).data(payload);
-        let res = self.client.publish(req).await?;
-        Ok(res)
+        Ok(self.client.publish(req).await?)
     }
 
     /// 便捷方法：向指定频道发布具名事件

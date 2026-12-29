@@ -20,24 +20,16 @@ pub struct TwoFactorPasswordRequest {
 #[derive(Debug, Clone, Deserialize, Validate, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct VerifyTotpRequest {
-    /// 6 位数字 TOTP 验证码
-    #[validate(length(min = 6, max = 8, message = "TOTP 验证码必须为 6-8 位"))]
+    #[validate(length(min = 6, max = 8, message = "TOTP code must be 6-8 characters"))]
     pub code: String,
-
-    /// 信任此设备
-    pub trust_device: Option<bool>,
 }
 
 /// 验证单次备用恢复码请求参数 [Request DTO]
 #[derive(Debug, Clone, Deserialize, Validate, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct VerifyBackupCodeRequest {
-    /// 备用恢复码
-    #[validate(length(min = 1, message = "备用恢复码不能为空"))]
+    #[validate(length(min = 1, max = 32, message = "Backup code is required"))]
     pub code: String,
-
-    /// 信任此设备
-    pub trust_device: Option<bool>,
 }
 
 /// 启用 2FA 成功返回的 TOTP URI 与初始备用码列表 [Response DTO]

@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use axum::http::StatusCode;
 use loco_rs::prelude::*;
 
 use crate::{
@@ -12,25 +11,49 @@ use crate::{
         consts::{api::API_PREFIX, openapi::TAG_REALTIME},
         realtime::{RealtimeChannel, RealtimeService},
     },
-    controllers::auth::AuthSession,
-    dtos::realtime::{ChannelSubscriptionRequest, ChannelSubscriptionResource, RealtimeTokenResource},
+    controllers::extractors::AuthSession,
+    dtos::{
+        common::ValidJson,
+        realtime::{ChannelSubscriptionRequest, ChannelSubscriptionResource, RealtimeTokenResource},
+    },
     errors::{AppError, AppResult},
+    models::{member, user},
 };
+
+fn require_realtime_service(ctx: &AppContext) -> AppResult<Arc<RealtimeService>> {
+    ctx.shared_store
+        .get::<Arc<RealtimeService>>()
+        .ok_or_else(|| AppError::service_unavailable("Realtime service is not configured or disabled"))
+}
+
+async fn can_subscribe(channel: &RealtimeChannel, user: &user::Model, db: &DatabaseConnection) -> AppResult<bool> {
+    if user.is_admin() {
+        return Ok(true);
+    }
+    match channel {
+        RealtimeChannel::User(uid) => Ok(uid == &user.id.to_string()),
+        RealtimeChannel::Organization(org_id_raw) => {
+            let Ok(org_id) = uuid::Uuid::parse_str(org_id_raw) else {
+                return Ok(false);
+            };
+            Ok(member::Entity::find_by_org_and_user(db, org_id, user.id)
+                .await?
+                .is_some())
+        }
+        RealtimeChannel::Public(_) => Ok(true),
+    }
+}
 
 /// 获取 Centrifugo WebSocket 客户端连接凭证
 #[utoipa::path(
     get,
     path = "/v1/realtime/token",
     summary = "获取实时连接凭据",
-    description = "为当前已认证用户生成 Centrifugo 客户端 WebSocket 连接 JWT 凭证",
+    description = "生成实时连接 JWT 凭证",
     responses(
-        (status = 200, description = "获取成功", body = RealtimeTokenResource),
-        (status = 401, description = "未授权 / 登录已过期"),
-        (status = 503, description = "实时服务未就绪")
+        (status = 200, description = "获取成功", body = RealtimeTokenResource)
     ),
-    security(
-        ("bearer_auth" = [])
-    ),
+    security(("bearer_auth" = [])),
     tag = TAG_REALTIME
 )]
 #[debug_handler]
@@ -38,14 +61,9 @@ pub async fn get_connection_token(
     auth: AuthSession,
     State(ctx): State<AppContext>,
 ) -> AppResult<Json<RealtimeTokenResource>> {
-    let Some(realtime) = ctx.shared_store.get::<Arc<RealtimeService>>() else {
-        return Err(AppError::Custom(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Realtime service is not configured or disabled".to_string(),
-        ));
-    };
-
-    let token = realtime.generate_connection_token(&auth.user.id, None)?;
+    let realtime = require_realtime_service(&ctx)?;
+    let user_id = auth.user.id.to_string();
+    let token = realtime.generate_connection_token(&user_id, None)?;
     let expires_in = realtime.config().token_ttl_secs;
     let ws_url = realtime.config().ws_url.clone();
 
@@ -53,7 +71,7 @@ pub async fn get_connection_token(
         token,
         ws_url,
         expires_in,
-        user_id: auth.user.id,
+        user_id,
     }))
 }
 
@@ -62,54 +80,29 @@ pub async fn get_connection_token(
     post,
     path = "/v1/realtime/subscription-token",
     summary = "获取频道订阅凭据",
-    description = "校验频道访问权限并为当前用户签署目标频道的订阅 JWT 凭证",
+    description = "生成频道订阅 JWT 凭证",
     request_body = ChannelSubscriptionRequest,
     responses(
-        (status = 200, description = "获取成功", body = ChannelSubscriptionResource),
-        (status = 400, description = "参数验证错误"),
-        (status = 401, description = "未授权"),
-        (status = 403, description = "无权订阅目标频道"),
-        (status = 503, description = "实时服务未就绪")
+        (status = 200, description = "获取成功", body = ChannelSubscriptionResource)
     ),
-    security(
-        ("bearer_auth" = [])
-    ),
+    security(("bearer_auth" = [])),
     tag = TAG_REALTIME
 )]
 #[debug_handler]
 pub async fn get_subscription_token(
     auth: AuthSession,
     State(ctx): State<AppContext>,
-    JsonValidate(req): JsonValidate<ChannelSubscriptionRequest>,
+    ValidJson(req): ValidJson<ChannelSubscriptionRequest>,
 ) -> AppResult<Json<ChannelSubscriptionResource>> {
-    let Some(realtime) = ctx.shared_store.get::<Arc<RealtimeService>>() else {
-        return Err(AppError::Custom(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Realtime service is not configured or disabled".to_string(),
-        ));
-    };
+    let realtime = require_realtime_service(&ctx)?;
+    let channel = RealtimeChannel::parse(&req.channel)
+        .ok_or_else(|| AppError::forbidden("Unsupported or unauthorized channel prefix"))?;
 
-    // 委托给 RealtimeChannel 领域对象进行结构解析与订阅授权判定
-    let channel = RealtimeChannel::parse(&req.channel).ok_or_else(|| {
-        AppError::Custom(
-            StatusCode::FORBIDDEN,
-            "Unsupported or unauthorized channel prefix".to_string(),
-        )
-    })?;
-
-    let is_authorized = channel
-        .can_subscribe(&auth.user, &ctx.db)
-        .await
-        .map_err(AppError::from)?;
-
-    if !is_authorized {
-        return Err(AppError::Custom(
-            StatusCode::FORBIDDEN,
-            "Access denied to the requested channel".to_string(),
-        ));
+    if !can_subscribe(&channel, &auth.user, &ctx.db).await? {
+        return Err(AppError::forbidden("Access denied to the requested channel"));
     }
 
-    let token = realtime.generate_subscription_token(&auth.user.id, &req.channel, None)?;
+    let token = realtime.generate_subscription_token(auth.user.id.to_string(), &req.channel, None)?;
     let expires_in = realtime.config().token_ttl_secs;
 
     Ok(Json(ChannelSubscriptionResource {
@@ -119,9 +112,10 @@ pub async fn get_subscription_token(
     }))
 }
 
-pub fn routes() -> Routes {
+pub fn routes(trust_proxy: bool) -> Routes {
     Routes::new()
         .prefix(&format!("{API_PREFIX}/realtime"))
         .add("/token", get(get_connection_token))
         .add("/subscription-token", post(get_subscription_token))
+        .layer(crate::setup::middleware::rate_limit::api_rate_limit_layer(trust_proxy))
 }

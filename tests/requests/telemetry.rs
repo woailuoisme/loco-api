@@ -46,27 +46,16 @@ async fn test_telemetry_not_found_route_includes_headers() {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn test_request_without_traceparent_generates_and_injects_trace_id() {
+async fn test_request_without_traceparent_does_not_fabricate_span() {
     request::<App, _, _>(|request, _ctx| async move {
         let res = request.get("/").await;
         assert_eq!(res.status_code(), 200);
 
         let headers = res.headers();
-        let res_trace_id = headers.get("x-trace-id").and_then(|v| v.to_str().ok());
         assert!(
-            res_trace_id.is_some(),
-            "x-trace-id header must be present on all responses"
+            headers.get("traceparent").is_none(),
+            "must not fabricate fake traceparent when OTel tracer is disabled"
         );
-        let trace_id = res_trace_id.unwrap();
-        assert_eq!(trace_id.len(), 32, "x-trace-id must be 32 hex chars");
-        assert!(
-            trace_id.chars().all(|c| c.is_ascii_hexdigit()),
-            "x-trace-id must be valid hex"
-        );
-
-        let res_traceparent = headers.get("traceparent").and_then(|v| v.to_str().ok());
-        assert!(res_traceparent.is_some(), "traceparent header must be present");
-        assert!(res_traceparent.unwrap().contains(trace_id));
     })
     .await;
 }

@@ -60,7 +60,7 @@ impl Excel {
     }
 
     /// 内存全量解析 Excel 二进制字节流
-    pub fn import<T: ExcelImport>(bytes: impl AsRef<[u8]>) -> loco_rs::Result<ImportResult<T>> {
+    pub fn import<T: ExcelImport + Clone>(bytes: impl AsRef<[u8]>) -> loco_rs::Result<ImportResult<T>> {
         import::import_from_bytes(bytes)
     }
 
@@ -153,6 +153,7 @@ mod tests {
         assert!(!bytes.is_empty());
     }
 
+    #[derive(Clone)]
     struct TestUserImport {
         name: String,
         score: f64,

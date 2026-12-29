@@ -1,13 +1,9 @@
-use crate::common::consts::openapi::TAG_HOME;
 use loco_rs::prelude::*;
-use serde::Serialize;
-use utoipa::ToSchema;
 
-#[derive(Debug, Serialize, ToSchema)]
-pub struct HomeResource {
-    /// 服务运行状态
-    pub status: String,
-}
+use crate::{
+    common::consts::{app::APP_NAME, openapi::TAG_HOME},
+    dtos::auth::HomeResource,
+};
 
 /// 根路由信息
 #[utoipa::path(
@@ -21,15 +17,24 @@ pub struct HomeResource {
     tag = TAG_HOME
 )]
 #[debug_handler]
-pub async fn index() -> Result<Response> {
-    crate::dtos::common::format_res::ok(HomeResource {
+pub async fn index() -> Json<HomeResource> {
+    Json(HomeResource {
+        app: APP_NAME.to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
         status: "ok".to_string(),
+        docs: "/docs".to_string(),
     })
 }
 
 #[debug_handler]
-pub async fn favicon() -> axum::http::StatusCode {
-    axum::http::StatusCode::NO_CONTENT
+pub async fn favicon() -> impl IntoResponse {
+    (
+        axum::http::StatusCode::NO_CONTENT,
+        [(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("public, max-age=86400, immutable"),
+        )],
+    )
 }
 
 pub fn routes() -> Routes {

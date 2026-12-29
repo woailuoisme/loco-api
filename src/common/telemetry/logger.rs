@@ -20,9 +20,10 @@ pub fn init_logger_provider(
     ),
     Box<dyn std::error::Error + Send + Sync>,
 > {
+    let endpoint = config.signal_endpoint("/v1/logs");
     let exporter = LogExporter::builder()
         .with_http()
-        .with_endpoint(&config.endpoint)
+        .with_endpoint(endpoint)
         .with_timeout(Duration::from_secs(config.export_timeout_secs))
         .build()?;
 

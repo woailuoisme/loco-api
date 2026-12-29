@@ -12,4 +12,5 @@
 
 ----------------------------------------
 本邮件由系统自动发出，请勿直接回复。
-&copy; {{ app_name | default(value='Loco') }}
+© {{ app_name | default(value='Loco') }}
+

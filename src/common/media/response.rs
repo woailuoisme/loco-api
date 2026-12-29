@@ -8,28 +8,28 @@ use bytes::Bytes;
 /// 媒体处理 HTTP Response 结构体 (MediaResponse)
 #[derive(Debug, Clone)]
 pub struct MediaResponse {
-    /// 媒体二进制字节数据 (采用 `bytes::Bytes` 实现 O(1) 廉价克隆与零拷贝 HTTP Body 对接)
+    /// 媒体二进制字节数据 (O(1) 廉价克隆与零拷贝 HTTP Body 对接)
     pub bytes: Bytes,
     /// HTTP Content-Type 类型
     pub content_type: &'static str,
-    /// HTTP 缓存控制指令
-    pub cache_control: Option<String>,
+    /// HTTP 缓存秒数 (`Cache-Control: public, max-age=N`)
+    pub cache_max_age_secs: Option<u32>,
 }
 
 impl MediaResponse {
-    /// 构造新的 MediaResponse 实例 (零拷贝接收 `impl Into<Bytes>`)
+    /// 构造新的 MediaResponse 实例
     pub fn new(bytes: impl Into<Bytes>, content_type: &'static str) -> Self {
         Self {
             bytes: bytes.into(),
             content_type,
-            cache_control: None,
+            cache_max_age_secs: None,
         }
     }
 
     /// 设置 HTTP 缓存控制 (Cache-Control: public, max-age=N)
     #[must_use]
     pub fn with_cache_secs(mut self, max_age_secs: u32) -> Self {
-        self.cache_control = Some(format!("public, max-age={max_age_secs}"));
+        self.cache_max_age_secs = Some(max_age_secs);
         self
     }
 
@@ -48,12 +48,12 @@ impl MediaResponse {
         Self::new(bytes, "image/webp")
     }
 
-    /// 包装 SVG 矢量格式字符串响应 (Content-Type: image/svg+xml)
+    /// 包装 SVG 矢量格式字符串响应 (附加沙箱 CSP 与 `nosniff` 防 XSS)
     pub fn svg(svg_content: impl Into<String>) -> Self {
         Self::new(Bytes::from(svg_content.into()), "image/svg+xml")
     }
 
-    /// 包装带 HTTP 缓存 (Cache-Control: public, max-age=N) 的媒体响应
+    /// 包装带 HTTP 缓存的媒体响应
     pub fn with_cache(bytes: impl Into<Bytes>, content_type: &'static str, max_age_secs: u32) -> Self {
         Self::new(bytes, content_type).with_cache_secs(max_age_secs)
     }
@@ -62,19 +62,24 @@ impl MediaResponse {
 impl IntoResponse for MediaResponse {
     fn into_response(self) -> Response {
         let mut response = (StatusCode::OK, Body::from(self.bytes)).into_response();
+        let headers = response.headers_mut();
 
-        if let Ok(val) = HeaderValue::from_str(self.content_type) {
-            response.headers_mut().insert(header::CONTENT_TYPE, val);
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(self.content_type));
+        headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+
+        if self.content_type == "image/svg+xml" {
+            headers.insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("default-src 'none'; sandbox"),
+            );
         }
 
-        let cache_val = self.cache_control.as_deref().map_or_else(
-            || HeaderValue::from_static("public, max-age=86400"),
-            |cache_str| {
-                HeaderValue::from_str(cache_str).unwrap_or_else(|_| HeaderValue::from_static("public, max-age=86400"))
-            },
-        );
-
-        response.headers_mut().insert(header::CACHE_CONTROL, cache_val);
+        let cache_val = match self.cache_max_age_secs {
+            Some(secs) => HeaderValue::from_str(&format!("public, max-age={secs}"))
+                .unwrap_or_else(|_| HeaderValue::from_static("public, max-age=86400")),
+            None => HeaderValue::from_static("public, max-age=86400"),
+        };
+        headers.insert(header::CACHE_CONTROL, cache_val);
 
         response
     }

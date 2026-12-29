@@ -3,7 +3,9 @@ use axum::{Json, Router, routing::get};
 use loco_rs::{
     Result,
     app::{AppContext, Initializer},
+    environment::Environment,
 };
+use serde::Deserialize;
 use utoipa::{
     Modify, OpenApi,
     openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme},
@@ -14,20 +16,25 @@ use utoipa_scalar::{Scalar, Servable as ScalarServable};
 use crate::{
     common::{
         self,
+        config::load_setting,
         consts::openapi::{
             TAG_ADMIN, TAG_CREDENTIALS, TAG_FILES, TAG_HOME, TAG_ORG, TAG_REALTIME, TAG_SESSION, TAG_SIGNIN,
         },
     },
-    controllers, dtos,
+    controllers, dtos, models,
 };
+
+#[derive(Debug, Default, Deserialize)]
+struct OpenApiSettings {
+    #[serde(default)]
+    enabled: bool,
+}
 
 #[derive(OpenApi)]
 #[openapi(
     paths(
         controllers::auth::sign_up_email,
         controllers::auth::sign_in_email,
-        controllers::auth::sign_in_username,
-        controllers::auth::sign_in_anonymous,
         controllers::auth::get_session,
         controllers::auth::sign_out,
         controllers::auth::list_sessions,
@@ -39,11 +46,6 @@ use crate::{
         controllers::auth::sign_in_email_otp,
         controllers::auth::verify_email,
         controllers::auth::reset_password,
-        controllers::auth::sign_in_magic_link,
-        controllers::auth::verify_magic_link,
-        controllers::auth::send_phone_otp,
-        controllers::auth::verify_phone_number,
-        controllers::auth::sign_in_phone_number,
         controllers::auth::two_factor_enable,
         controllers::auth::two_factor_verify_totp,
         controllers::auth::two_factor_verify_backup_code,
@@ -95,10 +97,13 @@ use crate::{
     ),
     components(
         schemas(
+            models::user::UserRole,
             dtos::files::FileUploadResource,
             common::media::ImageVariants,
             dtos::common::ApiError,
-            controllers::home::HomeResource,
+            dtos::common::PageMeta,
+            dtos::auth::HomeResource,
+            dtos::admin::IncludeDeletedQuery,
             dtos::admin::AdminListUsersQuery,
             dtos::admin::AdminCreateUserRequest,
             dtos::admin::AdminUpdateUserRequest,
@@ -111,8 +116,6 @@ use crate::{
             dtos::admin::UserImportError,
             dtos::auth::SignUpEmailRequest,
             dtos::auth::SignInEmailRequest,
-            dtos::auth::SignInUsernameRequest,
-            dtos::auth::SignInAnonymousRequest,
             dtos::auth::RevokeSessionRequest,
             dtos::auth::SetActiveSessionRequest,
             dtos::auth::SendEmailOtpRequest,
@@ -120,13 +123,10 @@ use crate::{
             dtos::auth::SignInEmailOtpRequest,
             dtos::auth::VerifyEmailOtpRequest,
             dtos::auth::ResetPasswordEmailOtpRequest,
-            dtos::auth::SignInMagicLinkRequest,
-            dtos::auth::SendPhoneOtpRequest,
-            dtos::auth::VerifyPhoneNumberRequest,
-            dtos::auth::SignInPhoneNumberRequest,
             dtos::auth::TwoFactorPasswordRequest,
             dtos::auth::VerifyTotpRequest,
             dtos::auth::VerifyBackupCodeRequest,
+            dtos::auth::TwoFactorVerifyResponse,
             dtos::auth::UserResource,
             dtos::auth::SessionResource,
             dtos::auth::AuthResource,
@@ -146,6 +146,7 @@ use crate::{
             dtos::auth::CreateOrganizationRequest,
             dtos::auth::UpdateOrganizationRequest,
             dtos::auth::UpdateOrganizationDataRequest,
+            dtos::auth::DeleteOrganizationRequest,
             dtos::auth::SetActiveOrganizationRequest,
             dtos::auth::InviteMemberRequest,
             dtos::auth::AcceptInvitationRequest,
@@ -156,14 +157,13 @@ use crate::{
             dtos::auth::LeaveOrganizationRequest,
             dtos::auth::OrganizationResource,
             dtos::auth::MemberResource,
-            dtos::auth::ActiveMemberResource,
             dtos::auth::InvitationResource,
             dtos::auth::FullOrganizationResource,
-            dtos::auth::AdminSetRoleRequest,
-            dtos::auth::AdminBanUserRequest,
-            dtos::auth::AdminUnbanUserRequest,
-            dtos::auth::AdminImpersonateUserRequest,
-            dtos::auth::AdminRemoveUserRequest,
+            dtos::auth::AuthAdminSetRoleRequest,
+            dtos::auth::AuthAdminBanUserRequest,
+            dtos::auth::AuthAdminUnbanUserRequest,
+            dtos::auth::AuthAdminImpersonateUserRequest,
+            dtos::auth::AuthAdminRemoveUserRequest,
             dtos::realtime::RealtimeTokenResource,
             dtos::realtime::ChannelSubscriptionRequest,
             dtos::realtime::ChannelSubscriptionResource,
@@ -172,8 +172,8 @@ use crate::{
     modifiers(&SecurityAddon),
     tags(
         (name = TAG_SESSION, description = "注册、登录与多会话管理"),
-        (name = TAG_SIGNIN, description = "验证码、魔法链接与第三方登录"),
-        (name = TAG_CREDENTIALS, description = "两步验证、通行密钥与 API 密钥"),
+        (name = TAG_SIGNIN, description = "邮箱验证码与第三方登录"),
+        (name = TAG_CREDENTIALS, description = "两步验证 (TOTP / 备用恢复码)"),
         (name = TAG_ORG, description = "多租户组织与成员邀请"),
         (name = TAG_ADMIN, description = "管理员用户治理操作"),
         (name = TAG_FILES, description = "文件上传与下载"),
@@ -214,7 +214,13 @@ impl Initializer for OpenApiInitializer {
         "openapi".to_string()
     }
 
-    async fn after_routes(&self, router: Router, _ctx: &AppContext) -> Result<Router> {
+    async fn after_routes(&self, router: Router, ctx: &AppContext) -> Result<Router> {
+        let cfg: OpenApiSettings = load_setting(ctx, "openapi").unwrap_or_default();
+        if ctx.environment == Environment::Production && !cfg.enabled {
+            tracing::info!("OpenAPI docs routes disabled in production");
+            return Ok(router);
+        }
+
         let openapi = ApiDoc::openapi();
 
         let router = router

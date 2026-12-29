@@ -32,7 +32,7 @@ async fn can_get_connection_token_when_authenticated() {
 
         let data: RealtimeTokenResource = serde_json::from_str(&res.text()).unwrap();
         assert!(!data.token.is_empty(), "Token must not be empty");
-        assert_eq!(data.user_id, auth.user.id);
+        assert_eq!(data.user_id, auth.user.id.to_string());
         assert_eq!(data.expires_in, 3600);
         assert_eq!(data.ws_url, "ws://localhost:8000/connection/websocket");
     })
@@ -158,7 +158,7 @@ async fn organization_channel_subscription_permission() {
         // 2. Owner 创建组织
         let slug = format!("team-{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
         let create_org_resp = request
-            .post("/v1/organizations")
+            .post("/v1/auth/organization/create")
             .add_header(axum::http::header::AUTHORIZATION, format!("Bearer {}", owner.token))
             .json(&serde_json::json!({
                 "name": "Team Realtime",
@@ -216,7 +216,7 @@ async fn cannot_subscribe_with_empty_channel_name() {
             .json(&req)
             .await;
 
-        res.assert_status(StatusCode::BAD_REQUEST);
+        res.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
     })
     .await;
 }

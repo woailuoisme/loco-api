@@ -12,7 +12,7 @@
 - **多态系统通知**：兼容 Laravel Notification 多态设计规范，支持邮件 (SMTP / Mailpit) 与 Telegram 等多通道分发及已读状态跟踪。
 - **流式 Excel 引擎**：基于 `calamine` 与 `rust_xlsxwriter` 实现分块流式读取与大文件分块导出，保持低内存常驻。
 - **全文检索集成**：集成 Meilisearch 搜索引擎，支持业务模型增量同步与全文检索。
-- **API 契约与文档**：基于 Utoipa 自动生成 OpenAPI 3.0 规范，内置 Scalar 与 Redoc 交互式 UI，并通过 `ts-rs` 导出 TypeScript 类型定义。
+- **API 契约与文档**：基于 Utoipa 自动生成 OpenAPI 3.0 规范，内置 Redoc 文档 UI，并通过 `ts-rs` 导出 TypeScript 类型定义。
 - **双引擎 CI/CD 交付**：支持 GitHub Actions 与 CNB (Cloud Native Build) 自动化流水线，提供基于 `git-cliff` 的自动发版、多架构 Docker 镜像构建及 Helm Chart OCI 发布。
 
 ---
@@ -101,8 +101,7 @@ just watch
 服务启动后，可通过以下内置端点查看 API 契约与调试接口：
 
 - **OpenAPI JSON 规范**：`http://localhost:5150/api-docs/openapi.json`
-- **Scalar 交互式界面**：`http://localhost:5150/scalar`
-- **Redoc 文档界面**：`http://localhost:5150/redoc`
+- **Redoc 文档界面**：`http://localhost:5150/docs`
 
 ---
 

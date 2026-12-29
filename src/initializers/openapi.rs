@@ -11,7 +11,6 @@ use utoipa::{
     openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme},
 };
 use utoipa_redoc::{Redoc, Servable as RedocServable};
-use utoipa_scalar::{Scalar, Servable as ScalarServable};
 
 use crate::{
     common::{
@@ -183,7 +182,7 @@ struct OpenApiSettings {
     info(
         title = "Loco RESTful API 文档",
         version = "1.0.0",
-        description = "基于 utoipa 与 Scalar 驱动的 RESTful API 接口规范说明"
+        description = "基于 utoipa 与 Redoc 驱动的 RESTful API 接口规范说明"
     )
 )]
 pub struct ApiDoc;
@@ -231,27 +230,7 @@ impl Initializer for OpenApiInitializer {
                     move || async move { Json(openapi_json) }
                 }),
             )
-            .merge(Scalar::with_url("/docs", openapi.clone()).custom_html(
-                r#"<!doctype html>
-<html>
-<head>
-    <title>Loco RESTful API 文档</title>
-    <meta charset="utf-8"/>
-    <meta name="viewport" content="width=device-width, initial-scale=1"/>
-</head>
-<body>
-
-<script
-        id="api-reference"
-        data-configuration='{"hideModels": true}'
-        type="application/json">
-    $spec
-</script>
-<script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
-</body>
-</html>"#,
-            ))
-            .merge(Redoc::with_url("/redoc", openapi));
+            .merge(Redoc::with_url("/docs", openapi));
 
         Ok(router)
     }

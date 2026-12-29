@@ -55,6 +55,8 @@ v*:
         TARGET_ARCH: arm64
 
     release:
+      runner:
+        cpus: 1
       lock:
         key: "release-${CNB_BRANCH}"
         wait: true

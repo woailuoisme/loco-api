@@ -52,6 +52,7 @@ spec:
             - /app/locos
             - start
             - --worker
+            - --no-banner
           resources:
             {{- toYaml .Values.worker.resources | nindent 12 }}
           {{- with .Values.env }}

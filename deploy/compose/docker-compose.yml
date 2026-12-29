@@ -36,8 +36,8 @@ services:
     command: ["start", "--no-banner"]
     # 仅向 backend 内网暴露，由同网段反向代理/网关转发（支持 --scale api=N）。
     # 若反向代理在宿主机且仅跑单副本，可取消下面注释：
-    # ports:
-    #   - "127.0.0.1:5150:5150"
+    ports:
+      - "127.0.0.1:5150:5150"
     expose:
       - "5150"
     stop_grace_period: 30s

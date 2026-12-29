@@ -47,3 +47,23 @@ pub fn init_tracer_provider(
 
     Ok((tracer_provider, tracer))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::telemetry::{logger, meter};
+
+    #[test]
+    fn test_otlp_providers_initialize_with_http_client() {
+        let cfg = OtelConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let (tracer_provider, _) = init_tracer_provider(&cfg).expect("tracer provider should initialize");
+        let meter_provider = meter::init_meter_provider(&cfg).expect("meter provider should initialize");
+        let (logger_provider, _) = logger::init_logger_provider(&cfg).expect("logger provider should initialize");
+        let _ = tracer_provider.shutdown();
+        let _ = meter_provider.shutdown();
+        let _ = logger_provider.shutdown();
+    }
+}

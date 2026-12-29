@@ -46,7 +46,7 @@ pub mod pagination {
     pub const MAX_PAGE_SIZE: u64 = 100;
 }
 
-/// OpenAPI 与 Scalar 交互式文档 Tag 标签常量
+/// OpenAPI 与 Redoc 文档 Tag 标签常量
 ///
 /// 分组边界对齐 Better-Auth 插件体系：主认证流程 / 附加登录方式 /
 /// 二次验证与凭证 / 多租户组织 / 后台治理 / 文件存储 各自独立成组。

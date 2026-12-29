@@ -1,7 +1,7 @@
 //! # 路由列表打印任务
 //!
 //! 提供 `cargo loco task route:list` 命令行任务，格式化输出控制器注册的 HTTP 路由表。
-//! 注：由 `Initializer::after_routes` 挂载的文档端点（`/docs`、`/redoc`、`/api-docs/openapi.json`）不在此列。
+//! 注：由 `Initializer::after_routes` 挂载的文档端点（`/docs`、`/api-docs/openapi.json`）不在此列。
 
 use loco_rs::{app::Hooks, prelude::*};
 
